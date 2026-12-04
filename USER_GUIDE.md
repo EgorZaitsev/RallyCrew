@@ -75,6 +75,7 @@
 
 | Пример знака | Как прочитать |
 |---|---|
+| <img src="internal/webui/static/signs/crest-small.png" width="48" alt="Малый гребень"> | Малый гребень. Ромбик в четырёх уголках справа внизу — уточнение «малый». На первой отметке Rosebank маленький знак сразу за стрелкой читается «левый 6 через малый гребень», а следующий крупный знак с плашкой 60 м — «60, малый гребень». |
 | <img src="internal/webui/static/signs/caution.png" width="48" alt="Внимание"> <img src="internal/webui/static/signs/double-caution.png" width="48" alt="Особое внимание"> | Внимание / особое внимание. |
 | <img src="internal/webui/static/signs/no-cut.png" width="48" alt="Не резать"> | Не срезать поворот. |
 | <img src="internal/webui/static/signs/jump.png" width="48" alt="Трамплин"> <img src="internal/webui/static/signs/water.png" width="48" alt="Брод"> | Трамплин / брод. |
