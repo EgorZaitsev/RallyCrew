@@ -39,6 +39,7 @@ type bitmapInfo struct {
 	used, important    uint32
 }
 type Canvas struct {
+	width, height                         int
 	animated                              bool
 	mouseX, mouseY                        int
 	inside, hot                           bool
@@ -52,6 +53,10 @@ type Canvas struct {
 // Animate requests another frame in 20 ms while a transition is playing.
 // The host returns to its normal telemetry refresh rate on the next idle frame.
 func (c *Canvas) Animate() { c.animated = true }
+
+// Size returns the drawing area's logical dimensions, including space gained
+// when the window is maximized or resized to a different aspect ratio.
+func (c *Canvas) Size() (int, int) { return c.width, c.height }
 
 var (
 	saveDC    = gdi.NewProc("SaveDC")
@@ -89,12 +94,8 @@ func (c *Canvas) setCursor() {
 	}
 	setCursor.Call(cursor)
 }
-func newCanvas(screen uintptr) (*Canvas, error) {
-	return sizedCanvas(screen, viewW, viewH)
-}
-
 func sizedCanvas(screen uintptr, width, height int) (*Canvas, error) {
-	c := &Canvas{fonts: make(map[fontKey]uintptr), images: make(map[imageKey]uintptr)}
+	c := &Canvas{width: width, height: height, fonts: make(map[fontKey]uintptr), images: make(map[imageKey]uintptr)}
 	c.dc, _, _ = createDC.Call(screen)
 	c.imageDC, _, _ = createDC.Call(screen)
 	c.bitmap, _, _ = gdi.NewProc("CreateCompatibleBitmap").Call(screen, uintptr(width), uintptr(height))

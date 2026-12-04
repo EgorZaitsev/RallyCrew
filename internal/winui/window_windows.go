@@ -1,10 +1,11 @@
 // Package winui hosts the native RallyCrew window. UI callbacks and Window
-// methods run on the message-loop thread. Canvas coordinates are 1100 by 720.
+// methods run on the message-loop thread.
 package winui
 
 import (
 	"context"
 	"fmt"
+	"math"
 	"runtime"
 	"strings"
 	"sync"
@@ -35,7 +36,7 @@ var (
 	deleteDC                = gdi.NewProc("DeleteDC")
 	setStretchMode          = gdi.NewProc("SetStretchBltMode")
 	stretchBlt              = gdi.NewProc("StretchBlt")
-	patBlt                  = gdi.NewProc("PatBlt")
+	getSystemDPI            = user.NewProc("GetDpiForSystem")
 	getCursorPos            = user.NewProc("GetCursorPos")
 	screenToClient          = user.NewProc("ScreenToClient")
 	windowFromPoint         = user.NewProc("WindowFromPoint")
@@ -78,24 +79,21 @@ type windowClass struct {
 	menuName, name                     *uint16
 	smallIcon                          uintptr
 }
-type viewport struct{ left, top, w, h int }
+type trackSizes struct{ reserved, maxSize, maxPosition, minTrack, maxTrack point }
+type viewport struct{ w, h, logicalW, logicalH int }
 
-func fit(w, h int) viewport {
+func fit(w, h, dpi int) viewport {
 	if w <= 0 || h <= 0 {
 		return viewport{}
 	}
-	width, height := w, w*viewH/viewW
-	if height > h {
-		width, height = h*viewW/viewH, h
-	}
-	return viewport{(w - width) / 2, (h - height) / 2, width, height}
+	scale := min(float64(w)/viewW, float64(h)/viewH, float64(dpi)/96)
+	return viewport{w, h, int(math.Round(float64(w) / scale)), int(math.Round(float64(h) / scale))}
 }
 func (v viewport) logical(x, y int) (int, int, bool) {
-	x, y = x-v.left, y-v.top
 	if x < 0 || y < 0 || x >= v.w || y >= v.h {
 		return 0, 0, false
 	}
-	return x * viewW / v.w, y * viewH / v.h, true
+	return x * v.logicalW / v.w, y * v.logicalH / v.h, true
 }
 
 func utf(s string) *uint16 {
@@ -135,6 +133,7 @@ func defaultProc(hwnd uintptr, message uint32, wp, lp uintptr) uintptr {
 
 type Window struct {
 	hwnd      uintptr
+	dpi       int
 	overlay   *Overlay
 	canvas    *Canvas
 	draw      func(*Canvas)
@@ -155,7 +154,13 @@ func Run(ctx context.Context, title string, draw func(*Canvas), click func(int, 
 	}
 	instance, _, _ := kernel.NewProc("GetModuleHandleW").Call(0)
 	const style = 0x00cf0000
-	rc := rect{right: viewW, bottom: viewH}
+	dpi := 96
+	if getSystemDPI.Find() == nil {
+		if d, _, _ := getSystemDPI.Call(); d > 0 {
+			dpi = int(d)
+		}
+	}
+	rc := rect{right: int32(viewW * dpi / 96), bottom: int32(viewH * dpi / 96)}
 	user.NewProc("AdjustWindowRectEx").Call(uintptr(unsafe.Pointer(&rc)), style, 0, 0)
 	work := rect{}
 	user.NewProc("SystemParametersInfoW").Call(48, 0, uintptr(unsafe.Pointer(&work)), 0)
@@ -168,7 +173,7 @@ func Run(ctx context.Context, title string, draw func(*Canvas), click func(int, 
 	if hwnd == 0 {
 		return fmt.Errorf("CreateWindowExW: %w", err)
 	}
-	w := &Window{hwnd: hwnd, draw: draw, click: click, key: key, interval: 150}
+	w := &Window{hwnd: hwnd, dpi: dpi, draw: draw, click: click, key: key, interval: 150}
 	windows.Store(hwnd, handler(w.handle))
 	defer windows.Delete(hwnd)
 	timer, _, err := user.NewProc("SetTimer").Call(hwnd, 1, 150, 0)
@@ -218,8 +223,18 @@ func (w *Window) size() (int, int) {
 	getClientRect.Call(w.hwnd, uintptr(unsafe.Pointer(&rc)))
 	return int(rc.right), int(rc.bottom)
 }
+func (w *Window) viewport() viewport {
+	width, height := w.size()
+	return fit(width, height, w.dpi)
+}
 func (w *Window) handle(hwnd uintptr, message uint32, wp, lp uintptr) uintptr {
 	switch message {
+	case 0x24: // WM_GETMINMAXINFO: keep controls usable in a small restored window.
+		// For this message Windows owns the MINMAXINFO and keeps its
+		// pointer valid until the window procedure returns.
+		sizes := *(**trackSizes)(unsafe.Pointer(&lp))
+		sizes.minTrack.x = max(sizes.minTrack.x, int32(600*w.dpi/96))
+		sizes.minTrack.y = max(sizes.minTrack.y, int32(400*w.dpi/96))
 	case 0x02: // WM_DESTROY
 		if w.overlay != nil {
 			w.overlay.Close()
@@ -244,7 +259,7 @@ func (w *Window) handle(hwnd uintptr, message uint32, wp, lp uintptr) uintptr {
 	case 0x0f:
 		w.paint()
 	case 0x202: // WM_LBUTTONUP
-		x, y, ok := fit(w.size()).logical(int(int16(lp)), int(int16(lp>>16)))
+		x, y, ok := w.viewport().logical(int(int16(lp)), int(int16(lp>>16)))
 		if ok && w.click != nil {
 			w.click(x, y)
 			invalidate.Call(hwnd, 0, 0)
@@ -266,17 +281,19 @@ func (w *Window) paint() {
 	if dc == 0 {
 		return
 	}
-	width, height := w.size()
-	v := fit(width, height)
+	v := w.viewport()
 	if v.w == 0 || v.h == 0 {
 		return
 	}
-	if w.canvas == nil {
-		c, err := newCanvas(dc)
+	if w.canvas == nil || w.canvas.width != v.logicalW || w.canvas.height != v.logicalH {
+		c, err := sizedCanvas(dc, v.logicalW, v.logicalH)
 		if err != nil {
 			w.drawError = err
 			postMessage.Call(w.hwnd, wmClose, 0, 0)
 			return
+		}
+		if w.canvas != nil {
+			w.canvas.close()
 		}
 		w.canvas = c
 	}
@@ -293,20 +310,11 @@ func (w *Window) paint() {
 		w.draw(c)
 	}
 	updateFrameInterval(w.hwnd, &w.interval, c.animated)
-	if under == w.hwnd && pt.x >= 0 && pt.y >= 0 && int(pt.x) < width && int(pt.y) < height {
+	if under == w.hwnd && pt.x >= 0 && pt.y >= 0 && int(pt.x) < v.w && int(pt.y) < v.h {
 		c.setCursor()
 	}
-	const blackness = 0x42
-	if v.top > 0 || v.h < height {
-		patBlt.Call(dc, 0, 0, uintptr(width), uintptr(v.top), blackness)
-		patBlt.Call(dc, 0, uintptr(v.top+v.h), uintptr(width), uintptr(height-v.top-v.h), blackness)
-	}
-	if v.left > 0 || v.w < width {
-		patBlt.Call(dc, 0, 0, uintptr(v.left), uintptr(height), blackness)
-		patBlt.Call(dc, uintptr(v.left+v.w), 0, uintptr(width-v.left-v.w), uintptr(height), blackness)
-	}
 	setStretchMode.Call(dc, 4)
-	stretchBlt.Call(dc, uintptr(v.left), uintptr(v.top), uintptr(v.w), uintptr(v.h), w.canvas.dc, 0, 0, viewW, viewH, 0x00cc0020)
+	stretchBlt.Call(dc, 0, 0, uintptr(v.w), uintptr(v.h), w.canvas.dc, 0, 0, uintptr(v.logicalW), uintptr(v.logicalH), 0x00cc0020)
 }
 
 func updateFrameInterval(hwnd uintptr, current *uintptr, animated bool) {

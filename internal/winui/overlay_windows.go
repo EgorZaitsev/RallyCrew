@@ -15,11 +15,78 @@ const (
 )
 
 var (
-	getExStyle      = user.NewProc("GetWindowLongPtrW")
-	setExStyle      = user.NewProc("SetWindowLongPtrW")
-	setWindowPos    = user.NewProc("SetWindowPos")
-	layerAttributes = user.NewProc("SetLayeredWindowAttributes")
+	getExStyle             = user.NewProc("GetWindowLongPtrW")
+	setExStyle             = user.NewProc("SetWindowLongPtrW")
+	setWindowPos           = user.NewProc("SetWindowPos")
+	layerAttributes        = user.NewProc("SetLayeredWindowAttributes")
+	overlayRect            = user.NewProc("GetWindowRect")
+	overlayMonitorFromRect = user.NewProc("MonitorFromRect")
+	overlayMonitorInfo     = user.NewProc("GetMonitorInfoW")
+	overlayCursor          = user.NewProc("LoadCursorW")
 )
+
+// OverlayBounds is saved in physical virtual-desktop coordinates. X and Y
+// may be negative for monitors to the left or above the primary monitor.
+type OverlayBounds struct {
+	X      int32 `json:"x"`
+	Y      int32 `json:"y"`
+	Width  int32 `json:"width"`
+	Height int32 `json:"height"`
+}
+
+func (b OverlayBounds) valid() bool {
+	// Malformed preferences must not overflow a Win32 RECT.
+	const maxCoord = 1 << 26
+	return b.Width > 0 && b.Height > 0 && b.Width < maxCoord && b.Height < maxCoord &&
+		b.X >= -maxCoord && b.X <= maxCoord && b.Y >= -maxCoord && b.Y <= maxCoord
+}
+
+func (b OverlayBounds) rect() rect { return rect{b.X, b.Y, b.X + b.Width, b.Y + b.Height} }
+func currentOverlayBounds(hwnd uintptr) (OverlayBounds, bool) {
+	var r rect
+	ok, _, _ := overlayRect.Call(hwnd, uintptr(unsafe.Pointer(&r)))
+	return OverlayBounds{r.left, r.top, r.right - r.left, r.bottom - r.top}, ok != 0
+}
+
+func overlayWorkArea(owner uintptr, saved OverlayBounds) (rect, error) {
+	var monitor uintptr
+	if saved.valid() {
+		r := saved.rect()
+		monitor, _, _ = overlayMonitorFromRect.Call(uintptr(unsafe.Pointer(&r)), 2) // nearest monitor
+	} else {
+		monitor, _, _ = user.NewProc("MonitorFromWindow").Call(owner, 2)
+	}
+	var info struct {
+		size          uint32
+		monitor, work rect
+		flags         uint32
+	}
+	info.size = uint32(unsafe.Sizeof(info))
+	if ok, _, err := overlayMonitorInfo.Call(monitor, uintptr(unsafe.Pointer(&info))); ok == 0 {
+		return rect{}, fmt.Errorf("GetMonitorInfoW: %w", err)
+	}
+	return info.work, nil
+}
+
+const overlayMinWidth = 480
+
+func overlayPlacement(work rect, saved OverlayBounds, lw, lh int) OverlayBounds {
+	aw, ah := int(work.right-work.left), int(work.bottom-work.top)
+	maxW := max(1, min(aw, ah*lw/lh))
+	width := 640
+	if saved.valid() {
+		width = int(saved.Width)
+	}
+	width = min(maxW, max(overlayMinWidth, width))
+	height := max(1, (width*lh+lw/2)/lw)
+	x, y := int(work.left)+(aw-width)/2, int(work.top)+12
+	if saved.valid() {
+		x, y = int(saved.X), int(saved.Y)
+	}
+	x = max(int(work.left), min(x, int(work.right)-width))
+	y = max(int(work.top), min(y, int(work.bottom)-height))
+	return OverlayBounds{int32(x), int32(y), int32(width), int32(height)}
+}
 
 // Overlay is an independent non-activating top-level window on the same
 // message thread as the main window. An owned popup would disappear whenever
@@ -32,40 +99,38 @@ type Overlay struct {
 	draw          func(*Canvas)
 	pinned        bool
 	interval      uintptr
+	onPlacement   func(OverlayBounds)
+	lastPlacement OverlayBounds
 }
 
 func (w *Window) OpenOverlay(width, height int, draw func(*Canvas)) (*Overlay, error) {
+	return w.OpenOverlayAt(width, height, draw, OverlayBounds{}, nil)
+}
+
+func (w *Window) OpenOverlayAt(width, height int, draw func(*Canvas), saved OverlayBounds, onPlacement func(OverlayBounds)) (*Overlay, error) {
 	if w.overlay.Open() {
 		return w.overlay, nil
 	}
 	if width <= 0 || height <= 0 {
 		return nil, fmt.Errorf("некорректный размер оверлея")
 	}
-	var info struct {
-		size          uint32
-		monitor, work rect
-		flags         uint32
+	work, err := overlayWorkArea(w.hwnd, saved)
+	if err != nil {
+		return nil, err
 	}
-	info.size = uint32(unsafe.Sizeof(info))
-	monitor, _, _ := user.NewProc("MonitorFromWindow").Call(w.hwnd, 2)
-	ok, _, err := user.NewProc("GetMonitorInfoW").Call(monitor, uintptr(unsafe.Pointer(&info)))
-	if ok == 0 {
-		return nil, fmt.Errorf("GetMonitorInfoW: %w", err)
-	}
-	availableW, availableH := int(info.work.right-info.work.left), int(info.work.bottom-info.work.top)
-	displayW := max(1, min(900, availableW-32, (availableH-32)*width/height))
-	displayH := max(1, displayW*height/width)
-	x, y := int(info.work.left)+(availableW-displayW)/2, int(info.work.top)+12
+	b := overlayPlacement(work, saved, width, height)
 	instance, _, _ := kernel.NewProc("GetModuleHandleW").Call(0)
 	hwnd, _, err := createWindow.Call(exTopmost|exToolWindow|exLayered|exNoActivate,
 		uintptr(unsafe.Pointer(utf(className))), uintptr(unsafe.Pointer(utf("RallyCrew · Стенограмма поверх окон"))),
-		0x80000000, uintptr(x), uintptr(y), uintptr(displayW), uintptr(displayH), 0, 0, instance, 0)
+		0x80040000, uintptr(b.X), uintptr(b.Y), uintptr(b.Width), uintptr(b.Height), 0, 0, instance, 0) // WS_POPUP | WS_THICKFRAME
 	if hwnd == 0 {
 		return nil, fmt.Errorf("CreateWindowExW: %w", err)
 	}
 	o := &Overlay{hwnd: hwnd, main: w, width: width, height: height, draw: draw, interval: 150}
 	w.overlay = o
 	windows.Store(hwnd, handler(o.handle))
+	// Recalculate the client rect after our handler takes over from DefWindowProc.
+	setWindowPos.Call(hwnd, 0, 0, 0, 0, 0, 0x37)
 	if err := o.SetOpacity(85); err != nil {
 		o.Close()
 		return nil, err
@@ -75,6 +140,7 @@ func (w *Window) OpenOverlay(width, height int, draw func(*Canvas)) (*Overlay, e
 		o.Close()
 		return nil, fmt.Errorf("SetTimer: %w", err)
 	}
+	o.onPlacement, o.lastPlacement = onPlacement, saved
 	showWindow.Call(hwnd, 4) // SW_SHOWNOACTIVATE
 	return o, nil
 }
@@ -117,13 +183,129 @@ func (o *Overlay) SetPinned(pin bool) error {
 	o.pinned = pin
 	return nil
 }
+func (o *Overlay) rememberPlacement() {
+	if o.onPlacement == nil {
+		return
+	}
+	if b, ok := currentOverlayBounds(o.hwnd); ok && b.valid() && b != o.lastPlacement {
+		o.lastPlacement = b
+		o.onPlacement(b)
+	}
+}
+
+// Windows hit-test values HTLEFT..HTBOTTOMRIGHT and HTCAPTION. Give corners
+// a longer grip along each edge while keeping the interior available for drag.
+func overlayHit(b OverlayBounds, x, y int32) uintptr {
+	const grip = 8
+	r := b.rect()
+	if x < r.left || x >= r.right || y < r.top || y >= r.bottom {
+		return 0
+	}
+	left, right := x-r.left < grip, r.right-1-x < grip
+	top, bottom := y-r.top < grip, r.bottom-1-y < grip
+	if (left || right) && (y-r.top < 2*grip || r.bottom-1-y < 2*grip) ||
+		(top || bottom) && (x-r.left < 2*grip || r.right-1-x < 2*grip) {
+		west, north := x < r.left+b.Width/2, y < r.top+b.Height/2
+		switch {
+		case west && north:
+			return 13
+		case north:
+			return 14
+		case west:
+			return 16
+		default:
+			return 17
+		}
+	}
+	switch {
+	case left:
+		return 10
+	case right:
+		return 11
+	case top:
+		return 12
+	case bottom:
+		return 15
+	default:
+		return 2
+	}
+}
+
+func overlaySized(edge uintptr, prior, proposed rect, lw, lh int) rect {
+	w, h := int(proposed.right-proposed.left), int(proposed.bottom-proposed.top)
+	dw, dh := w-int(prior.right-prior.left), h-int(prior.bottom-prior.top)
+	if dw < 0 {
+		dw = -dw
+	}
+	if dh < 0 {
+		dh = -dh
+	}
+	if edge == 3 || edge == 6 || edge != 1 && edge != 2 && dh*lw > dw*lh {
+		w = (h*lw + lh/2) / lh
+	}
+	w = max(overlayMinWidth, w)
+	h = max(1, (w*lh+lw/2)/lw)
+	x, y := prior.left, prior.top
+	switch edge {
+	case 1, 4, 7:
+		x = prior.right - int32(w)
+	case 3, 6:
+		x = prior.left + (prior.right-prior.left-int32(w))/2
+	}
+	switch edge {
+	case 3, 4, 5:
+		y = prior.bottom - int32(h)
+	case 1, 2:
+		y = prior.top + (prior.bottom-prior.top-int32(h))/2
+	}
+	return rect{x, y, x + int32(w), y + int32(h)}
+}
+
+// WM_SIZING passes the address of a native RECT, valid during this callback.
+func overlaySizing(lp uintptr) *rect { return *(**rect)(unsafe.Pointer(&lp)) }
+
 func (o *Overlay) handle(hwnd uintptr, message uint32, wp, lp uintptr) uintptr {
 	switch message {
+	case 0x83: // WM_NCCALCSIZE: keep all of the thick frame client-drawn.
+		return 0
 	case 0x84: // WM_NCHITTEST
 		if o.pinned {
 			return ^uintptr(0)
 		} // HTTRANSPARENT, in addition to layered WS_EX_TRANSPARENT
-		return 2 // HTCAPTION uses the native move loop on the whole panel.
+		b, _ := currentOverlayBounds(hwnd)
+		return overlayHit(b, int32(int16(lp)), int32(int16(lp>>16)))
+	case 0x20: // WM_SETCURSOR
+		var id uintptr
+		switch uint16(lp) {
+		case 2:
+			id = 32646 // IDC_SIZEALL
+		case 10, 11:
+			id = 32644
+		case 12, 15:
+			id = 32645
+		case 13, 17:
+			id = 32642
+		case 14, 16:
+			id = 32643
+		default:
+			return defaultProc(hwnd, message, wp, lp)
+		}
+		cursor, _, _ := overlayCursor.Call(0, id)
+		setCursor.Call(cursor)
+		return 1
+	case 0x214: // WM_SIZING
+		if !o.pinned && lp != 0 {
+			b, ok := currentOverlayBounds(hwnd)
+			if ok {
+				p := overlaySizing(lp)
+				*p = overlaySized(wp, b.rect(), *p, o.width, o.height)
+				return 1
+			}
+		}
+	case 0x232: // WM_EXITSIZEMOVE
+		o.rememberPlacement()
+	case 0x05: // WM_SIZE
+		invalidate.Call(hwnd, 0, 0)
 	case 0x21: // WM_MOUSEACTIVATE
 		return 3 // MA_NOACTIVATE
 	case 0x14:
@@ -133,6 +315,7 @@ func (o *Overlay) handle(hwnd uintptr, message uint32, wp, lp uintptr) uintptr {
 	case 0x0f:
 		o.paint()
 	case 0x02:
+		o.rememberPlacement()
 		windows.Delete(hwnd)
 		o.hwnd = 0
 		o.main.overlay = nil

@@ -2,11 +2,202 @@ package winui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"testing"
 	"time"
 	"unsafe"
 )
+
+func TestOverlayPlacement(t *testing.T) {
+	work := rect{-1600, 40, 0, 940}
+	for _, tt := range []struct {
+		name        string
+		saved, want OverlayBounds
+	}{
+		{"default on left monitor", OverlayBounds{}, OverlayBounds{-1120, 52, 640, 211}},
+		{"restored", OverlayBounds{-900, 200, 600, 198}, OverlayBounds{-900, 200, 600, 198}},
+		{"disconnected monitor", OverlayBounds{2200, 1300, 700, 231}, OverlayBounds{-700, 709, 700, 231}},
+		{"minimum", OverlayBounds{-3000, -1000, 10, 4}, OverlayBounds{-1600, 40, 480, 158}},
+		{"oversized", OverlayBounds{10, 300, 2400, 792}, OverlayBounds{-1600, 300, 1600, 528}},
+		{"corrupt", OverlayBounds{1 << 30, 0, 500, 300}, OverlayBounds{-1120, 52, 640, 211}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := overlayPlacement(work, tt.saved, 800, 264); got != tt.want {
+				t.Fatalf("got %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+	if got := overlayPlacement(rect{0, 0, 320, 100}, OverlayBounds{}, 800, 264); got.Width > 320 || got.Y+got.Height > 100 {
+		t.Fatalf("overlay outside small work area: %+v", got)
+	}
+}
+
+func TestOverlayHitZonesAndRatio(t *testing.T) {
+	b := OverlayBounds{-690, 50, 640, 211}
+	for _, tt := range []struct {
+		x, y int32
+		hit  uintptr
+	}{
+		{0, 0, 13}, {320, 0, 12}, {639, 0, 14}, {0, 100, 10}, {639, 100, 11},
+		{0, 210, 16}, {320, 210, 15}, {639, 210, 17}, {320, 100, 2}, {640, 50, 0},
+	} {
+		if got := overlayHit(b, b.X+tt.x, b.Y+tt.y); got != tt.hit {
+			t.Errorf("(%d,%d) = %d, want %d", tt.x, tt.y, got, tt.hit)
+		}
+	}
+	for edge := uintptr(1); edge <= 8; edge++ {
+		prior := b.rect()
+		rect := overlaySized(edge, prior, rect{prior.left + 30, prior.top + 30, prior.right - 20, prior.bottom - 20}, 800, 264)
+		w, h := rect.right-rect.left, rect.bottom-rect.top
+		if w < 480 || h != (w*264+400)/800 {
+			t.Errorf("edge %d returned %dx%d", edge, w, h)
+		}
+		if (edge == 1 || edge == 4 || edge == 7) && rect.right != prior.right || (edge == 2 || edge == 5 || edge == 8) && rect.left != prior.left ||
+			(edge == 3 || edge == 4 || edge == 5) && rect.bottom != prior.bottom || (edge == 6 || edge == 7 || edge == 8) && rect.top != prior.top {
+			t.Errorf("edge %d moved fixed anchor: %+v vs %+v", edge, rect, prior)
+		}
+	}
+}
+
+// This opt-in check uses the system's actual nonclient move/size loop. Each
+// press is guarded by WindowFromPoint to target only the test's own overlay.
+func TestNativeOverlayDrag(t *testing.T) {
+	if os.Getenv("RALLYCREW_TEST_OVERLAY_DRAG") != "1" {
+		t.Skip("requires an interactive desktop and pointer input")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	saved := make(chan OverlayBounds, 8)
+	done := make(chan error, 1)
+	var last OverlayBounds
+	err := Run(ctx, "RallyCrew overlay resize QA", nil, nil, nil, func(w *Window) {
+		o, err := w.OpenOverlayAt(800, 264, func(c *Canvas) { c.Fill(0, 0, 800, 264, 0x263344) }, OverlayBounds{}, func(b OverlayBounds) { saved <- b })
+		if err != nil {
+			done <- err
+			cancel()
+			return
+		}
+		hwnd := o.hwnd
+		go func() {
+			err := exerciseOverlayDrag(hwnd, saved, &last)
+			done <- err
+			cancel()
+		}()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("resized, moved and saved overlay at %+v", last)
+	default:
+		t.Fatal("native resize timed out")
+	}
+	reopen, stop := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stop()
+	err = Run(reopen, "RallyCrew restore QA", nil, nil, nil, func(w *Window) {
+		o, err := w.OpenOverlayAt(800, 264, func(c *Canvas) {}, last, nil)
+		if err != nil {
+			t.Error(err)
+		} else if got, _ := currentOverlayBounds(o.hwnd); got != last {
+			t.Errorf("reopened at %+v, want %+v", got, last)
+		}
+		stop()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func exerciseOverlayDrag(hwnd uintptr, saved <-chan OverlayBounds, last *OverlayBounds) error {
+	getPos, setPos := user.NewProc("GetCursorPos"), user.NewProc("SetCursorPos")
+	underPointer, mouse := user.NewProc("WindowFromPoint"), user.NewProc("mouse_event")
+	var original point
+	if ok, _, err := getPos.Call(uintptr(unsafe.Pointer(&original))); ok == 0 {
+		return fmt.Errorf("GetCursorPos: %w", err)
+	}
+	defer setPos.Call(uintptr(original.x), uintptr(original.y))
+	time.Sleep(150 * time.Millisecond)
+	b, ok := currentOverlayBounds(hwnd)
+	if !ok || b.Width != 640 {
+		return fmt.Errorf("default bounds: %+v", b)
+	}
+	var client rect
+	getClientRect.Call(hwnd, uintptr(unsafe.Pointer(&client)))
+	if client.right != b.Width || client.bottom != b.Height {
+		return fmt.Errorf("client area %+v vs window %+v", client, b)
+	}
+	for _, resize := range []bool{true, false} {
+		x, y := b.X+b.Width/2, b.Y+b.Height/2
+		dx, dy := int32(24), int32(32)
+		if resize {
+			x, y = b.X+b.Width-3, b.Y+b.Height-3
+			dx, dy = -80, -26
+		}
+		setPos.Call(uintptr(x), uintptr(y))
+		time.Sleep(80 * time.Millisecond)
+		packed := uintptr(uint64(uint32(x)) | uint64(uint32(y))<<32)
+		if handle, _, _ := underPointer.Call(packed); handle != hwnd {
+			return fmt.Errorf("test point %d,%d is obscured", x, y)
+		}
+		lp := uintptr(uint32(uint16(x)) | uint32(uint16(y))<<16)
+		wantHit := uintptr(2)
+		if resize {
+			wantHit = 17
+		}
+		if hit, _, _ := sendMessage.Call(hwnd, 0x84, 0, lp); hit != wantHit {
+			return fmt.Errorf("hit %d, want %d", hit, wantHit)
+		}
+		var ci struct {
+			size, flags uint32
+			cursor      uintptr
+			position    point
+		}
+		ci.size = uint32(unsafe.Sizeof(ci))
+		cursorID := uintptr(32646) // IDC_SIZEALL
+		if resize {
+			cursorID = 32642 // IDC_SIZENWSE
+		}
+		wantCursor, _, _ := overlayCursor.Call(0, cursorID)
+		if ok, _, _ := user.NewProc("GetCursorInfo").Call(uintptr(unsafe.Pointer(&ci))); ok == 0 || ci.cursor != wantCursor {
+			return fmt.Errorf("resize=%t, cursor %#x, want %#x", resize, ci.cursor, wantCursor)
+		}
+		mouse.Call(2, 0, 0, 0, 0) // LEFTDOWN
+		time.Sleep(60 * time.Millisecond)
+		for i := int32(1); i <= 5; i++ {
+			setPos.Call(uintptr(x+dx*i/5), uintptr(y+dy*i/5))
+			time.Sleep(35 * time.Millisecond)
+		}
+		select {
+		case early := <-saved:
+			mouse.Call(4, 0, 0, 0, 0)
+			return fmt.Errorf("saved before release: %+v", early)
+		default:
+		}
+		mouse.Call(4, 0, 0, 0, 0) // LEFTUP
+		var got OverlayBounds
+		select {
+		case got = <-saved:
+		case <-time.After(1500 * time.Millisecond):
+			observed, _ := currentOverlayBounds(hwnd)
+			return fmt.Errorf("no completed move/resize (resize=%t): old=%+v observed=%+v", resize, b, observed)
+		}
+		if resize {
+			if got.X != b.X || got.Y != b.Y || got.Width >= b.Width-50 || got.Height != (got.Width*264+400)/800 {
+				return fmt.Errorf("drag resize: %+v -> %+v", b, got)
+			}
+		} else if got.Width != b.Width || got.Height != b.Height || got.X-b.X != dx || got.Y-b.Y != dy {
+			return fmt.Errorf("drag move: %+v -> %+v", b, got)
+		}
+		b = got
+	}
+	*last = b
+	return nil
+}
 
 func TestNativeOverlay(t *testing.T) {
 	if os.Getenv("RALLYCREW_TEST_WINDOW") != "1" {
@@ -50,7 +241,9 @@ func TestNativeOverlay(t *testing.T) {
 			if style&(exLayered|exNoActivate|exTopmost) != exLayered|exNoActivate|exTopmost {
 				t.Errorf("style = %#x", style)
 			}
-			hit, _, _ := sendMessage.Call(ov.hwnd, 0x84, 0, 0)
+			b, _ := currentOverlayBounds(ov.hwnd)
+			center := uintptr(uint32(uint16(b.X+b.Width/2)) | uint32(uint16(b.Y+b.Height/2))<<16)
+			hit, _, _ := sendMessage.Call(ov.hwnd, 0x84, 0, center)
 			if hit != 2 {
 				t.Errorf("drag hit = %v", hit)
 			}
@@ -64,7 +257,7 @@ func TestNativeOverlay(t *testing.T) {
 			var flags uint32
 			got, _, _ := user.NewProc("GetLayeredWindowAttributes").Call(ov.hwnd, 0, uintptr(unsafe.Pointer(&alpha)), uintptr(unsafe.Pointer(&flags)))
 			style, _, _ = getExStyle.Call(ov.hwnd, exStyleIndex)
-			hit, _, _ = sendMessage.Call(ov.hwnd, 0x84, 0, 0)
+			hit, _, _ = sendMessage.Call(ov.hwnd, 0x84, 0, center)
 			if got == 0 || alpha != 166 || flags != 2 || style&exTransparent == 0 || int32(hit) != -1 {
 				t.Errorf("opacity=%d flags=%v ex=%#x hit=%v", alpha, flags, style, hit)
 			}

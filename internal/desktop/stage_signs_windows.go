@@ -12,15 +12,17 @@ import (
 	"sync"
 
 	"rallycrew/internal/webui"
+	"rallycrew/internal/winui"
 )
 
 type stageReaderSettings struct {
-	Layout string `json:"layout,omitempty"`
-	Pack   string `json:"pack,omitempty"`
-	Icons  bool   `json:"icons"`
-	Mode   string `json:"mode,omitempty"`
-	Next   string `json:"next"`
-	Limit  int    `json:"limit"`
+	Overlay *winui.OverlayBounds `json:"overlay,omitempty"`
+	Layout  string               `json:"layout,omitempty"`
+	Pack    string               `json:"pack,omitempty"`
+	Icons   bool                 `json:"icons"`
+	Mode    string               `json:"mode,omitempty"`
+	Next    string               `json:"next"`
+	Limit   int                  `json:"limit"`
 }
 
 func (s stageReaderSettings) iconLayout() string {

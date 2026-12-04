@@ -8,7 +8,7 @@ import (
 	"rallycrew/internal/winui"
 )
 
-const overlayWidth, overlayHeight = 1100, 330
+const overlayWidth, overlayHeight = 800, 264
 
 type stageOverlay struct {
 	window  *winui.Overlay
@@ -23,7 +23,14 @@ func (s *Stage) closeOverlay() {
 }
 func (s *Stage) openOverlay() {
 	o := &s.overlay
-	window, err := s.w.OpenOverlay(overlayWidth, overlayHeight, s.drawOverlay)
+	var saved winui.OverlayBounds
+	if s.readerSettings.Overlay != nil {
+		saved = *s.readerSettings.Overlay
+	}
+	window, err := s.w.OpenOverlayAt(overlayWidth, overlayHeight, s.drawOverlay, saved, func(bounds winui.OverlayBounds) {
+		s.readerSettings.Overlay = &bounds
+		s.saveReaderSettings()
+	})
 	if err != nil {
 		s.w.Message("Поверх окон", err.Error())
 		return
@@ -42,7 +49,9 @@ func (s *Stage) overlayOpacity(value int) {
 	s.overlay.opacity = value
 }
 func (s *Stage) drawOverlayControls(p *winui.Canvas) {
-	const y, h = 654, 31
+	_, height := p.Size()
+	const h = 31
+	y := height - 66
 	o := &s.overlay
 	if !o.window.Open() {
 		s.button(p, 38, y, 190, h, "Поверх окон", false, true, s.openOverlay)
@@ -52,7 +61,7 @@ func (s *Stage) drawOverlayControls(p *winui.Canvas) {
 	p.Text(231, y+4, 174, 24, 16, stageFont, 500, stageMuted, fmt.Sprintf("Непрозрачность %d%%", o.opacity))
 	s.button(p, 416, y, 46, h, "−", false, o.opacity > 35, func() { s.overlayOpacity(max(35, o.opacity-10)) })
 	s.button(p, 469, y, 46, h, "+", false, o.opacity < 100, func() { s.overlayOpacity(min(100, o.opacity+10)) })
-	title, hint := "Закрепить", "Перетащите оверлей мышью"
+	title, hint := "Закрепить", "Тяните за край для изменения размера"
 	if o.pinned {
 		title, hint = "Разблокировать", "Клики проходят в нижнее окно"
 	}
@@ -72,7 +81,14 @@ func (s *Stage) drawOverlay(p *winui.Canvas) {
 	st, online := s.c.State()
 	st = s.readerState(st)
 	p.Fill(0, 0, overlayWidth, overlayHeight, stageBG)
-	p.Fill(0, 0, 6, overlayHeight, stageRed)
+	p.Fill(0, 0, 4, overlayHeight, stageRed)
+	if !s.overlay.pinned {
+		defer func() {
+			for _, inset := range []int{8, 14} {
+				p.Line(overlayWidth-inset-4, overlayHeight-4, overlayWidth-4, overlayHeight-inset-4, 2, stageMuted)
+			}
+		}()
+	}
 	cur := s.cursor
 	if st.Attempt.ID != s.state.Attempt.ID || st.Route != s.state.Route || st.Direction != s.state.Direction {
 		cur.manual = -1
@@ -86,7 +102,7 @@ func (s *Stage) drawOverlay(p *winui.Canvas) {
 	if idx >= 0 {
 		label += fmt.Sprintf("    /    %.0f м", st.Groups[idx].Distance)
 	}
-	p.Text(26, 12, 395, 28, 21, stageDisplay, 700, stageIvory, label)
+	p.Text(16, 8, 355, 26, 18, stageDisplay, 700, stageIvory, label)
 	status := stageStatus(st.Attempt.Status)
 	if !online {
 		status = "Связь потеряна"
@@ -95,21 +111,21 @@ func (s *Stage) drawOverlay(p *winui.Canvas) {
 	} else if st.Attempt.Status == "running" && !st.Members[st.Pilot].Signal {
 		status = "Ожидаем телеметрию"
 	}
-	p.Text(679, 13, 390, 29, 18, stageFont, 500, stageMuted, fmt.Sprintf("%s   ·   %.0f м", status, sample.Distance))
+	p.Text(440, 9, 345, 26, 17, stageFont, 500, stageMuted, fmt.Sprintf("%s   ·   %.0f м", status, sample.Distance))
 	if idx < 0 {
-		p.Text(26, 69, 1040, 80, 40, stageDisplay, 650, stageIvory, "Стенограмма не загружена")
+		p.Text(16, 54, overlayWidth-32, 90, 34, stageDisplay, 650, stageIvory, "Стенограмма не загружена")
 		return
 	}
 	if s.readerSettings.viewMode() == "icons" {
-		s.drawRibbon(p, st, idx, image.Rect(26, 47, 1074, overlayHeight-14), false)
+		s.drawRibbon(p, st, idx, image.Rect(16, 36, overlayWidth-16, overlayHeight-12), false)
 		return
 	}
 	next := s.nextCalls(st.Groups, idx)
-	bottom := 181
+	bottom := 142
 	if len(next) == 0 {
 		bottom = overlayHeight - 14
 	}
-	s.drawOverlayCall(p, st.Groups[idx], image.Rect(26, 47, 1074, bottom), false, false)
+	s.drawOverlayCall(p, st.Groups[idx], image.Rect(16, 36, overlayWidth-16, bottom), false, false)
 	if len(next) == 0 {
 		return
 	}
@@ -119,10 +135,10 @@ func (s *Stage) drawOverlay(p *winui.Canvas) {
 		ink = stageDimInk
 	}
 	for i, g := range next {
-		x := 26 + i*535
-		p.Fill(x, 191, 509, 1, stageLine)
-		p.Text(x, 198, 312, 29, 19, stageMono, 600, ink, fmt.Sprintf("ДАЛЬШЕ   %.0f м", g.Distance))
-		s.drawOverlayCall(p, g, image.Rect(x, 230, x+509, 318), true, dim)
+		x := 16 + i*393
+		p.Fill(x, 151, 375, 1, stageLine)
+		p.Text(x, 157, 375, 25, 16, stageMono, 600, ink, fmt.Sprintf("ДАЛЬШЕ   %.0f м", g.Distance))
+		s.drawOverlayCall(p, g, image.Rect(x, 183, x+375, overlayHeight-10), true, dim)
 	}
 }
 func (s *Stage) drawOverlayCall(p *winui.Canvas, g roadbook.Group, b image.Rectangle, next, dim bool) {

@@ -27,9 +27,11 @@ func TestNativeWindow(t *testing.T) {
 		}
 	}
 	var resized time.Time
+	var wantX, wantY int
 	err := Run(ctx, "RallyCrew UI smoke", func(c *Canvas) {
 		frames++
-		c.Fill(0, 0, 1100, 720, 0x203044)
+		clientW, clientH := c.Size()
+		c.Fill(0, 0, clientW, clientH, 0x203044)
 		c.Line(10, 10, 20, 20, 1, 0xffffff)
 		c.Image(30, 40, 120, 100, sprite)
 		c.Text(10, 170, 480, 100, 24, "Segoe UI", 400, 0xffffff, "Демозаезд\nЛевый 4")
@@ -58,12 +60,16 @@ func TestNativeWindow(t *testing.T) {
 		}
 		if !timerWorked && time.Since(resized) > 180*time.Millisecond {
 			timerWorked = true
-			v := fit(w.size())
-			x, y := v.left+v.w/2, v.top+v.h/2
+			v := w.viewport()
+			x, y := v.w-2, v.h-2
+			wantX, wantY, _ = v.logical(x, y)
+			if clientW != v.logicalW || clientH != v.logicalH || clientH <= viewH {
+				t.Errorf("resized surface %d×%d, viewport %+v", clientW, clientH, v)
+			}
 			postMessage.Call(w.hwnd, 0x202, 0, uintptr(x)|uintptr(y)<<16)
 		}
 	}, func(x, y int) {
-		if x < 547 || x > 551 || y < 357 || y > 361 {
+		if x != wantX || y != wantY {
 			t.Errorf("click = %d,%d", x, y)
 		}
 		clicks++
