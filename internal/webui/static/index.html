@@ -6,7 +6,7 @@
   <meta name="referrer" content="no-referrer">
   <title>RallyCrew · Стенограмма</title>
   <link rel="stylesheet" href="/style.css">
-  <script defer src="/app.js"></script>
+  <script type="module" src="/app.js"></script>
 </head>
 <body>
 <header>
@@ -29,7 +29,30 @@
           <div class="viewMode" role="group" aria-label="Вид стенограммы">
             <button type="button" id="textMode" aria-pressed="true">Текст</button>
             <button type="button" id="signMode" aria-pressed="false">Значки</button>
+            <button type="button" id="mixedMode" aria-pressed="false">Текст + значки</button>
           </div>
+          <label for="signPack">Набор значков
+            <select id="signPack">
+              <option value="rallycrew" selected>RallyCrew</option>
+              <option value="wrc">WRC</option>
+              <option value="dirt">DiRT</option>
+              <option value="rbr">RBR</option>
+            </select>
+          </label>
+          <label for="signLayout" hidden>Компоновка
+            <select id="signLayout">
+              <option value="card" selected>Карточка</option>
+              <option value="ribbon">Лента</option>
+            </select>
+          </label>
+          <label for="commandCount">Команд за раз
+            <select id="commandCount">
+              <option value="1">1</option>
+              <option value="2" selected>2</option>
+              <option value="3">3</option>
+              <option value="0">Вся связка</option>
+            </select>
+          </label>
           <label for="nextStyle">Следующие записи
             <select id="nextStyle">
               <option value="hidden">Скрыть</option>

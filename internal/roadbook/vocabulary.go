@@ -7,8 +7,8 @@ import "strings"
 type cue struct{ text, sign string }
 
 var manoeuvres = map[string]cue{
-	"crest": {"гребень", "crest"}, "small_crest": {"малый гребень", "crest"}, "big_crest": {"большой гребень", "crest"},
-	"long_crest": {"длинный гребень", "crest"}, "jump": {"трамплин", "jump"}, "small_jump": {"малый трамплин", "jump"},
+	"crest": {"перегиб", "crest"}, "small_crest": {"бугор", "crest"}, "big_crest": {"большой перегиб", "crest"},
+	"long_crest": {"длинный перегиб", "crest"}, "jump": {"трамплин", "jump"}, "small_jump": {"малый трамплин", "jump"},
 	"big_jump": {"большой трамплин", "jump"}, "jump_maybe": {"возможен трамплин", "jump"},
 	"dip": {"впадина", "dip"}, "bumps": {"кочки", "bumps"},
 	"hairpin_left": {"шпилька налево", "hairpin-left"}, "hairpin_right": {"шпилька направо", "hairpin-right"},
@@ -29,8 +29,8 @@ var manoeuvres = map[string]cue{
 
 // A leading comma marks a pause when the modifier follows another word.
 var modifiers = map[string]cue{
-	"over_small_crest": {"через малый гребень", "crest"}, "over_crest": {"через гребень", "crest"},
-	"over_big_crest": {"через большой гребень", "crest"}, "over_double_crest": {"через двойной гребень", "crest"},
+	"over_small_crest": {"через бугор", "crest"}, "over_crest": {"через перегиб", "crest"},
+	"over_big_crest": {"через большой перегиб", "crest"}, "over_double_crest": {"через двойной перегиб", "crest"},
 	"over_dip": {"через впадину", "dip"}, "over_bumps": {"по кочкам", "bumps"},
 	"over_jump": {"через трамплин", "jump"}, "over_big_jump": {"через большой трамплин", "jump"},
 	"over_double_jump": {"через двойной трамплин", "jump"}, "over_bridge": {"через мост", "bridge"},

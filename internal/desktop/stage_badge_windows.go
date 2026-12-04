@@ -38,14 +38,17 @@ var stageBadgeSkins = [2]*image.RGBA{
 }
 
 func stageBadgeSkin(fill, stroke color.NRGBA) *image.RGBA {
-	const width, height = 176, 72
-	const radius = height / 2.0
+	return stageRoundedSkin(176, 72, 36, fill, stroke)
+}
+
+func stageRoundedSkin(width, height int, radius float64, fill, stroke color.NRGBA) *image.RGBA {
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
 	for y := 0; y < height; y++ {
 		for x := 0; x < width; x++ {
 			px, py := float64(x)+0.5, float64(y)+0.5
-			dx := px - min(max(px, radius), width-radius)
-			inside := radius - math.Hypot(dx, py-radius)
+			dx := px - min(max(px, radius), float64(width)-radius)
+			dy := py - min(max(py, radius), float64(height)-radius)
+			inside := radius - math.Hypot(dx, dy)
 			if inside <= -0.5 {
 				continue
 			}

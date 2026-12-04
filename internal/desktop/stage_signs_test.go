@@ -24,15 +24,15 @@ func TestRibbonCentersManoeuvreAndRetainsEverySymbol(t *testing.T) {
 	for _, s := range path.symbols {
 		ids = append(ids, s.ID)
 	}
-	want := []string{"left-6", "crest", "right-4", "caution", "unknown"}
-	if !reflect.DeepEqual(ids, want) || path.symbols[0].distance != "100" || path.symbols[2].distance != "50" || path.symbols[4].Value != "" {
+	want := []string{"left-6", "right-4", "unknown"}
+	if !reflect.DeepEqual(ids, want) || path.symbols[0].distance != "100" || path.symbols[1].distance != "50" || path.symbols[2].Value != "" {
 		t.Fatalf("лента: %+v", path.symbols)
 	}
-	if path.symbols[1].width >= path.symbols[0].width*0.65 || path.symbols[1].width < path.symbols[0].width*0.48 {
-		t.Fatal("неверный размер модификатора")
+	if path.symbols[0].details[0].ID != "crest" || path.symbols[1].details[0].ID != "caution" {
+		t.Fatal("знаки уточнений должны остаться внутри основной команды")
 	}
-	gap := path.symbols[4].x - path.symbols[3].x
-	if gap <= path.symbols[2].x-path.symbols[1].x {
+	gap := path.symbols[2].x - path.symbols[1].x
+	if gap <= path.symbols[1].x-path.symbols[0].x {
 		t.Fatal("нет интервала между отметками")
 	}
 }
@@ -41,7 +41,7 @@ func TestRibbonOldHostAndLongSequences(t *testing.T) {
 	first := roadbook.Group{Commands: []string{"100 м — правый 4, не резать", "???", "не резать"}, Signs: []string{"right-4", "", "no-cut"}, Extras: [][]string{{"no-cut"}}}
 	old := roadbook.Group{Commands: []string{"левый 3"}}
 	path := buildStageRibbon([]roadbook.Group{first, old})
-	if len(path.symbols) != 5 || path.symbols[0].distance != "100" || path.symbols[1].ID != "no-cut" || path.symbols[2].ID != "unknown" || path.symbols[4].ID != "left-3" {
+	if len(path.symbols) != 4 || path.symbols[0].distance != "100" || path.symbols[0].details[0].ID != "no-cut" || path.symbols[1].ID != "unknown" || path.symbols[3].ID != "left-3" {
 		t.Fatalf("совместимость: %+v", path.symbols)
 	}
 	for i := 0; i < 53; i++ {
@@ -63,7 +63,7 @@ func TestRibbonKeepsStandaloneDistanceSeparateFromGrade(t *testing.T) {
 		{{ID: "distance", Value: "70"}}, {{ID: "left-3"}, {ID: "tightens", Value: "2", Role: "modifier"}},
 	}}
 	path := buildStageRibbon([]roadbook.Group{g})
-	a, b, c := path.symbols[0], path.symbols[1], path.symbols[2]
+	a, b, c := path.symbols[0], path.symbols[1], path.symbols[1].details[0]
 	if a.ID != "distance" || a.distance != "70" || b.distance != "" || c.distance != "" || c.Value != "2" || path.groups[0].focus != 1 {
 		t.Fatalf("%+v", path)
 	}
@@ -83,7 +83,7 @@ func TestRibbonAnimationAdvancesSmoothlyWithoutRestartingOnPackets(t *testing.T)
 	}
 }
 func TestStageDimmedSignsKeepAlphaAndCurrentSignInColor(t *testing.T) {
-	sign := stageSignImages()["left-6"]
+	sign := (&stageSpriteCache{}).get("rallycrew", "left-6")
 	if sign.color == nil || sign.gray == nil || sign.color == sign.gray {
 		t.Fatal("цветной и серый варианты недоступны")
 	}

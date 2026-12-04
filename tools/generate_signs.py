@@ -158,19 +158,59 @@ def wave(x0,x1,y,amplitude,cycles):
     return [(x,y+amplitude*math.sin((x-x0)/(x1-x0)*math.tau*cycles)) for x in range(x0,x1+1)]
 
 
+def terrain_crest(size="normal"):
+    """Use the actual hill profile to distinguish relief, including at 32 px."""
+    s=Sign()
+    amplitude={"small":21,"normal":40,"big":64,"long":32,"double":34}[size]
+    profile=[]
+    for x in range(13,116):
+        t=(x-13)/102
+        if size=="double":
+            height=math.sin(2*math.pi*t)**2
+        elif size=="long":
+            height=1-math.cos(math.pi*t)**6
+        else:
+            height=math.sin(math.pi*t)**2
+        profile.append((x,91-amplitude*height))
+    s.polygon(profile+[(115,101),(13,101)],"#345763")
+    s.line(profile,BLUE,8)
+    if size=="long":
+        s.line([(23,96),(105,96)],BLUE,3)
+    return s
+
+
+def terrain_jump(size="normal"):
+    s=Sign()
+    rise={"small":15,"normal":28,"big":47,"double":22}[size]
+    ramps=[(14,32,55),(69,84,108)] if size=="double" else [(14,46,109)]
+    for start,lip,land in ramps:
+        takeoff=[(start,95),(start+(lip-start)*0.43,91),(lip,79)]
+        s.polygon(takeoff+[(lip,101),(start,101)],"#345763")
+        s.line(takeoff,BLUE,7)
+        # A parabolic flight path with distinctly different apex heights. The
+        # starting ramp, landing and open air separate a jump from a crest.
+        path=[]
+        for i in range(33):
+            t=i/32
+            path.append((lip-6+t*(land-lip+5),72-rise*4*t*(1-t)))
+        s.arrow(path,PAPER,5 if size=="double" else 6,12 if size=="double" else 16)
+        s.line([(land-9,94),(land+2,91)],BLUE,6)
+    return s
+
+
 def symbol(name):
     s=Sign()
     if name=="straight":
         s.arrow([(64,103),(64,19)],GREEN,12,24)
-    elif name in ("crest","dip"):
+    elif name=="crest":
+        return terrain_crest()
+    elif name=="dip":
         profile=[(16,87),(28,84),(39,75),(51,56),(59,48),(67,45),(77,47),(86,55),(99,74),(112,80)]
-        if name=="dip": profile=[(x,130-y) for x,y in profile]
+        profile=[(x,130-y) for x,y in profile]
         s.polygon(profile+[(112,101),(16,101)],"#345763")
         s.line(profile,BLUE)
     elif name=="jump":
-        s.line([(16,94),(33,89),(58,67)],BLUE)
-        s.line([(88,93),(111,86)],BLUE)
-        s.arrow([(33,71),(50,56),(65,47),(79,42),(89,43),(106,49)],PAPER,6,14)
+        return terrain_jump()
     elif name=="bumps":
         s.line(wave(15,113,70,-12,2.5),BLUE)
         s.line([(20,99),(108,99)],MUTED,4)
@@ -193,11 +233,21 @@ def symbol(name):
         for x in (43,64,85):
             s.line([(x,92),(x,97)],BLUE,3)
     elif name in ("cut","no-cut"):
-        s.line([(35,99),(35,36),(101,36)],MUTED,8)
-        s.arrow([(50,96),(92,52)],GREEN if name=="cut" else PAPER,8,18)
+        # Open scissors have distinct finger holes, crossed blades and a pivot
+        # even when this modifier is rendered at 36 px.
+        ink=GREEN if name=="cut" else PAPER
+        for x in (45,83):
+            s.line(arc_points(x,88,11,0,360),ink,7)
+        s.line([(51,78),(67,59)],ink,7)
+        s.line([(77,78),(61,59)],ink,7)
+        s.polygon([(58,62),(35,26),(35,40),(51,63),(58,69)],ink)
+        s.polygon([(69,63),(94,26),(91,43),(74,66),(67,69)],ink)
+        s.dot(64,61,6,ink)
+        s.dot(64,61,2.2,BACK)
         if name=="no-cut":
-            s.line([(22,22),(108,108)],BACK,13)
-            s.line([(22,22),(108,108)],RED,7)
+            s.line(arc_points(64,64,54,0,360),RED,6)
+            s.line([(26,26),(102,102)],BACK,12)
+            s.line([(26,26),(102,102)],RED,7)
     elif name in ("caution","double-caution"):
         s.line([(64,18),(112,99),(16,99),(64,18)],RED,6)
         for x in ([64] if name=="caution" else [55,73]):
@@ -282,12 +332,17 @@ def road_surface(name):
 def modifier(name):
     s=Sign()
     if name in ("long","very-long","short"):
-        a,b={"short":(45,83),"long":(22,105),"very-long":(14,115)}[name]
-        for x in (a,b):
-            s.line([(x,47),(x,82)],BLUE,6)
-        s.line([(a,64),(b,64)],BLUE,6)
-        for x in (range(a+14,b-8,14) if name=="very-long" else []):
-            s.line([(x,63),(x,72)],BLUE,4)
+        if name=="very-long":
+            # A longer sweeping path traced by a second, smaller arc on the
+            # inside. Neither span resembles a road-width dimension line.
+            path=arc_points(64,82,45,165,334)
+            s.line(arc_points(64,82,29,177,278),BLUE,5)
+        elif name=="long":
+            path=arc_points(64,93,45,199,341)
+        else:
+            path=arc_points(69,91,36,207,306)
+        s.arrow(path,BLUE,8,17)
+        s.dot(*path[0],5,BLUE)
     elif name in ("inside","outside"):
         # Two concentric road edges and a trajectory on the indicated side.
         for r in (26,80):
@@ -299,11 +354,10 @@ def modifier(name):
             s.line([(x,100),(x,25)],MUTED,6)
         s.arrow([(64,100),(64,22)],BLUE)
     elif name in ("small","big"):
-        r=13 if name=="small" else 35
-        for x,d in ((25,1),(102,-1)):
-            for y,e in ((26,1),(102,-1)):
-                s.line([(x+d*11,y),(x,y),(x,y+e*11)],MUTED,4)
-        s.polygon([(64,64-r),(64+r,64),(64,64+r),(64-r,64)],BLUE)
+        top=67 if name=="small" else 26
+        s.line([(35,100),(93,100)],MUTED,6)
+        s.line([(49,top-6),(79,top-6)],MUTED,5)
+        s.arrow([(64,91),(64,top)],BLUE,8,13)
     elif name=="double":
         for dx in (0,42):
             s.polygon([(16+dx,72),(40+dx,38),(59+dx,72),(40+dx,93)],BLUE)
@@ -456,16 +510,44 @@ def compound(base, qualifier):
     return sign
 
 
-def main():
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--font",type=Path,default=Path("C:/Windows/Fonts/segoeuib.ttf"))
-    parser.add_argument("--contact-sheet",type=Path)
-    args=parser.parse_args()
-    OUTPUT.mkdir(parents=True,exist_ok=True)
+def outline_color(name):
+    # Give directional, terrain and hazard signs one consistent rim. Neutral
+    # modifiers remain unframed so they cannot compete with the main call.
+    direction,sep,grade=name.partition("-")
+    if direction in ("left","right") and sep and grade in "123456":
+        return (RED,RED,AMBER,AMBER,GREEN,GREEN)[int(grade)-1]
+    if name.startswith("hairpin") or name in ("acute","stop"):
+        return RED
+    if name.startswith(("square-","chicane")) or name in ("turn","kinks"):
+        return AMBER
+    if name.startswith("flat") or name in ("straight","start","finish"):
+        return GREEN
+    if name.startswith(("crest","jump","bridge")) or name in (
+        "dip","bumps","water","up","down","camber","tarmac","gravel","cobble","snow","ice","tunnel"
+    ):
+        return BLUE
+    if name.startswith(("rocks","logs","tree","ditch","gate","grid")) or name in (
+        "caution","double-caution","slippery","deceptive","sudden","outtrack","bales","hidden"
+    ):
+        return RED
+    if name.startswith("keep-") or name in ("middle","junction"):
+        return BLUE
+    return None
+
+
+def frame(sign,color):
+    # Apply once, after compositing the qualifier. For a small HUD icon the
+    # narrow continuous rim survives downsampling without adding a solid tile.
+    rgb=tuple(bytes.fromhex(color.lstrip("#")))
+    sign.draw.rounded_rectangle(sign.points([(3,3),(125,125)]),radius=18*SCALE,
+                                outline=(*rgb,207),width=round(2.8*SCALE))
+
+
+def masters(font):
     icons={}
     for direction in ("left","right"):
         for grade in range(1,7):
-            icons[f"{direction}-{grade}"]=turn(direction,grade,args.font)
+            icons[f"{direction}-{grade}"]=turn(direction,grade,font)
     for kind in ("flat","hairpin","square","keep"):
         for direction in ("left","right"):
             icons[f"{kind}-{direction}"]=bent(direction,kind)
@@ -480,7 +562,27 @@ def main():
         icons[name]=road_surface(name)
     for base,badges in COMPOSITES.items():
         for badge in badges:
-            icons[f"{base}-{badge}"]=compound(icons[base],icons[badge])
+            if base=="crest":
+                glyph=terrain_crest(badge)
+            elif base=="jump" and badge in ("small","big","double"):
+                glyph=terrain_jump(badge)
+            else:
+                glyph=compound(icons[base],icons[badge])
+            icons[f"{base}-{badge}"]=glyph
+    return icons
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--font",type=Path,default=Path("C:/Windows/Fonts/segoeuib.ttf"))
+    parser.add_argument("--contact-sheet",type=Path)
+    args=parser.parse_args()
+    OUTPUT.mkdir(parents=True,exist_ok=True)
+    icons=masters(args.font)
+    for name,glyph in icons.items():
+        color=outline_color(name)
+        if color:
+            frame(glyph,color)
     tiles={name:icon.finish() for name,icon in icons.items()}
     for name,tile in tiles.items():
         tile.save(OUTPUT/f"{name}.png",optimize=True)

@@ -55,6 +55,9 @@ type Stage struct {
 	settingsPath   string
 	overlay        stageOverlay
 	ribbon         stageRibbonState
+	batchCache     stageBatchCache
+	sprites        stageSpriteCache
+	packMenu       bool
 }
 
 func NewStage(ctx context.Context, w *winui.Window, c *deskclient.Client, leave func()) *Stage {
@@ -211,6 +214,12 @@ func (s *Stage) Click(x, y int) {
 }
 
 func (s *Stage) Key(v int) {
+	if s.packMenu {
+		if v == 27 {
+			s.packMenu = false
+		}
+		return
+	}
 	if len(s.full) > 0 {
 		switch v {
 		case 27:
@@ -233,11 +242,11 @@ func (s *Stage) Key(v int) {
 	case 36:
 		s.followCar()
 	case 33:
-		if s.readerSettings.Icons {
+		if s.readerSettings.viewMode() == "icons" {
 			s.moveRibbon(-1)
 		}
 	case 34:
-		if s.readerSettings.Icons {
+		if s.readerSettings.viewMode() == "icons" {
 			s.moveRibbon(1)
 		}
 	}
@@ -253,7 +262,7 @@ func (s *Stage) followCar() {
 
 func (s *Stage) step(n int) {
 	sample := s.state.Attempt.Sample
-	s.cursor.step(n, s.state.Groups, sample.Distance, sample.Speed)
+	s.cursor.step(n, s.readerState(s.state).Groups, sample.Distance, sample.Speed)
 }
 
 func stageStatus(status string) string {
@@ -447,16 +456,25 @@ func (s *Stage) attemptButtons(p *winui.Canvas, x, y int) {
 }
 
 func (s *Stage) drawReader(p *winui.Canvas) {
-	st := s.state
+	st := s.readerState(s.state)
 	sample := st.Attempt.Sample
 	idx := s.cursor.index(st.Groups, sample.Distance, sample.Speed)
 	track := st.Route
 	if track == "" {
 		track = "Спецучасток"
 	}
-	p.Text(38, 84, 750, 44, 31, stageDisplay, 650, stageIvory, track)
+	p.Text(38, 84, 354, 44, 31, stageDisplay, 650, stageIvory, track)
 	if st.Direction != "" {
-		p.Text(39, 128, 430, 23, 16, stageFont, 400, stageMuted, st.Direction+" направление")
+		p.Text(398, 92, 191, 24, 16, stageFont, 400, stageMuted, st.Direction+" направление")
+	}
+	p.Text(38, 126, 120, 25, 16, stageFont, 500, stageMuted, "Команд за раз")
+	for _, choice := range []struct {
+		n, x, width int
+		title       string
+	}{
+		{1, 160, 40, "1"}, {2, 204, 40, "2"}, {3, 248, 40, "3"}, {0, 292, 130, "Вся связка"},
+	} {
+		s.readerChoice(p, choice.x, 119, choice.width, 33, choice.title, s.readerSettings.Limit == choice.n, func() { s.setBatchLimit(choice.n) })
 	}
 	note := stageStatus(st.Attempt.Status)
 	color := uint32(stageMuted)
@@ -470,7 +488,7 @@ func (s *Stage) drawReader(p *winui.Canvas) {
 		note = "Ожидаем телеметрию"
 		color = stageAmber
 	}
-	p.Text(708, 86, 354, 28, 17, stageFont, 550, color, note)
+	p.Text(592, 86, 281, 28, 17, stageFont, 550, color, note)
 	p.Text(508, 126, 150, 25, 16, stageFont, 500, stageMuted, "Следующие записи")
 	for _, choice := range []struct {
 		id, title string
@@ -483,28 +501,42 @@ func (s *Stage) drawReader(p *winui.Canvas) {
 			s.saveReaderSettings()
 		})
 	}
-	if s.readerSettings.Icons && idx >= 0 {
+	if s.readerSettings.viewMode() == "icons" && idx >= 0 {
 		p.Fill(38, 161, 1024, 324, stagePanel)
 		p.Fill(38, 161, 6, 324, stageRed)
 		s.drawRibbon(p, st, idx, image.Rect(45, 170, 1055, 427), true)
 		r := &s.ribbon
-		lo, hi := r.path.rangeFor(idx, s.readerSettings.Next)
-		s.button(p, 62, 431, 154, 40, "Полный текст", false, hi > lo, func() { s.showFull(st.Groups[r.path.symbols[r.selected].group]) })
+		lo, hi := r.lo, r.hi
+		s.button(p, 62, 431, 154, 40, "Полный текст", false, r.selected >= lo && r.selected < hi, func() { s.showSource(st.Groups[r.path.symbols[r.selected].group]) })
+		p.Text(278, 441, 124, 26, 16, stageFont, 500, stageMuted, "Компоновка")
+		for i, layout := range []struct{ id, label string }{{"card", "Карточка"}, {"strip", "Лента"}} {
+			s.readerChoice(p, 400+111*i, 431, 105, 40, layout.label, s.readerSettings.iconLayout() == layout.id, func() {
+				s.readerSettings.Layout = layout.id
+				s.saveReaderSettings()
+			})
+		}
 		s.button(p, 875, 431, 66, 40, "‹", false, r.selected > lo, func() { s.moveRibbon(-1) })
 		s.button(p, 952, 431, 66, 40, "›", false, r.selected+1 < hi, func() { s.moveRibbon(1) })
 	} else {
 		s.drawTextReader(p, st, idx)
 	}
-	s.readerChoice(p, 449, 496, 88, 39, "Текст", !s.readerSettings.Icons, func() { s.readerSettings.Icons = false; s.saveReaderSettings() })
-	s.readerChoice(p, 539, 496, 110, 39, "Значки", s.readerSettings.Icons, func() { s.readerSettings.Icons = true; s.saveReaderSettings() })
+	for _, choice := range []struct {
+		id, title string
+		x, width  int
+	}{
+		{"text", "Текст", 425, 75}, {"icons", "Значки", 504, 98}, {"hybrid", "Текст + значки", 606, 136},
+	} {
+		s.readerChoice(p, choice.x, 496, choice.width, 39, choice.title, s.readerSettings.viewMode() == choice.id, func() { s.setReaderMode(choice.id) })
+	}
 	s.readerControls(p, st, idx)
 	s.drawOverlayControls(p)
+	s.packPicker(p)
 }
 
 func (s *Stage) drawTextReader(p *winui.Canvas, st deskclient.State, idx int) {
-	hideNext := s.readerSettings.Next == "hide"
+	next := s.nextCalls(st.Groups, idx)
 	cardBottom := 350
-	if hideNext {
+	if len(next) == 0 {
 		cardBottom = 485
 	}
 	p.Fill(38, 161, 1024, cardBottom-161, stagePanel)
@@ -519,36 +551,44 @@ func (s *Stage) drawTextReader(p *winui.Canvas, st deskclient.State, idx int) {
 	} else {
 		g := st.Groups[idx]
 		p.Text(802, 178, 240, 23, 17, stageMono, 600, stageIvory, fmt.Sprintf("ОТМЕТКА   %.0f м", g.Distance))
-		left := 62
-		if dir := stageTurn(g.Commands); dir != 0 {
-			origin := 83
-			if dir < 0 {
-				origin = 115
+		var truncated bool
+		if s.readerSettings.viewMode() == "hybrid" {
+			truncated = s.drawStageHybrid(p, g, image.Rect(62, 202, 1040, cardBottom-37), false, false)
+		} else {
+			left := 62
+			if dir := stageTurn(g.Commands); dir != 0 {
+				origin := 83
+				if dir < 0 {
+					origin = 115
+				}
+				p.Line(origin, 276, origin, 250, 6, stageRed)
+				p.Line(origin, 250, origin+dir*27, 224, 6, stageRed)
+				p.Line(origin+dir*27, 224, origin+dir*27, 244, 6, stageRed)
+				p.Line(origin+dir*27, 224, origin+dir*8, 224, 6, stageRed)
+				left = 145
 			}
-			p.Line(origin, 276, origin, 250, 6, stageRed)
-			p.Line(origin, 250, origin+dir*27, 224, 6, stageRed)
-			p.Line(origin+dir*27, 224, origin+dir*27, 244, 6, stageRed)
-			p.Line(origin+dir*27, 224, origin+dir*8, 224, 6, stageRed)
-			left = 145
-		}
-		lines, size, truncated := stageCallLines(g.Commands, 1028-left, cardBottom-240, 47, 24)
-		for i, line := range lines {
-			p.Text(left, 204+i*(size+4), 1036-left, size+4, size, stageDisplay, 700, stageIvory, line)
+			lines, size, clipped := stageCallLines(g.Commands, 1028-left, cardBottom-240, 47, 24)
+			truncated = clipped
+			for i, line := range lines {
+				p.Text(left, 204+i*(size+4), 1036-left, size+4, size, stageDisplay, 700, stageIvory, line)
+			}
 		}
 		gap := g.Distance - st.Attempt.Sample.Distance
-		where := fmt.Sprintf("До отметки %.0f м", gap)
-		if gap <= 0 {
+		where := "На отметке"
+		if gap >= 0.5 {
+			where = fmt.Sprintf("До отметки %.0f м", gap)
+		} else if gap <= -0.5 {
 			where = fmt.Sprintf("Отметка пройдена на %.0f м", -gap)
 		}
 		p.Text(62, cardBottom-33, 620, 24, 16, stageFont, 400, stageMuted, where)
-		if truncated {
+		if truncated || len(s.sourceGroup(g).Commands) > len(g.Commands) {
 			p.Text(848, cardBottom-33, 195, 24, 16, stageFont, 500, stageIvory, "Полный текст →")
 		}
 		p.Hot(45, 161, 1017, cardBottom-161)
-		s.hit(45, 161, 1017, cardBottom-161, func() { s.showFull(g) })
+		s.hit(45, 161, 1017, cardBottom-161, func() { s.showSource(g) })
 	}
-	if !hideNext {
-		s.drawNextCalls(p, st.Groups, idx)
+	if len(next) > 0 {
+		s.drawNextCalls(p, next)
 	}
 }
 
@@ -568,30 +608,32 @@ func (s *Stage) readerChoice(p *winui.Canvas, x, y, w, h int, title string, sele
 	s.hit(x, y, w, h, activate)
 }
 
-func (s *Stage) drawNextCalls(p *winui.Canvas, groups []roadbook.Group, idx int) {
+func (s *Stage) drawNextCalls(p *winui.Canvas, groups []roadbook.Group) {
 	dim := s.readerSettings.Next == "dim"
 	ink := uint32(stageIvory)
 	if dim {
 		ink = stageDimInk
 	}
 	p.Text(39, 356, 670, 24, 15, stageDisplay, 600, ink, "ДАЛЬШЕ ПО СТЕНОГРАММЕ")
-	for i := 0; i < 2; i++ {
-		if idx < 0 || idx+i+1 >= len(groups) {
-			continue
-		}
-		g := groups[idx+i+1]
+	for i, g := range groups {
 		x := 39 + 520*i
 		p.Fill(x, 384, 503, 1, stageLine)
 		p.Text(x, 389, 135, 22, 17, stageMono, 550, ink, fmt.Sprintf("%.0f м", g.Distance))
-		lines, size, truncated := stageCallLines(g.Commands, 490, 77, 22, 17)
-		for j, line := range lines {
-			p.Text(x, 412+j*(size+4), 503, size+4, size, stageFont, 550, ink, line)
+		var truncated bool
+		if s.readerSettings.viewMode() == "hybrid" {
+			truncated = s.drawStageHybrid(p, g, image.Rect(x, 412, x+503, 489), true, dim)
+		} else {
+			lines, size, clipped := stageCallLines(g.Commands, 490, 77, 22, 17)
+			truncated = clipped
+			for j, line := range lines {
+				p.Text(x, 412+j*(size+4), 503, size+4, size, stageFont, 550, ink, line)
+			}
 		}
-		if truncated {
+		if truncated || len(s.sourceGroup(g).Commands) > len(g.Commands) {
 			p.Text(x+360, 389, 142, 21, 15, stageFont, 500, ink, "Полный текст →")
 		}
 		p.Hot(x, 384, 503, 106)
-		s.hit(x, 384, 503, 106, func() { s.showFull(g) })
+		s.hit(x, 384, 503, 106, func() { s.showSource(g) })
 	}
 }
 
@@ -599,7 +641,7 @@ func (s *Stage) readerControls(p *winui.Canvas, st deskclient.State, idx int) {
 	sample := st.Attempt.Sample
 	s.button(p, 38, 496, 103, 39, "← Назад", false, idx > 0, func() { s.step(-1) })
 	s.button(p, 149, 496, 126, 39, "Вперёд →", false, idx >= 0 && idx < len(st.Groups)-1, func() { s.step(1) })
-	scrolled := s.readerSettings.Icons && idx >= 0 && idx < len(s.ribbon.path.groups) && s.ribbon.selected != s.ribbon.path.groups[idx].focus
+	scrolled := s.readerSettings.viewMode() == "icons" && idx >= 0 && idx < len(s.ribbon.path.groups) && s.ribbon.selected != s.ribbon.path.groups[idx].focus
 	s.button(p, 283, 496, 133, 39, "К машине", false, s.cursor.manual >= 0 || scrolled, s.followCar)
 	p.Text(747, 505, 128, 24, 16, stageFont, 500, stageMuted, "Опережение")
 	s.button(p, 868, 496, 44, 39, "−", false, s.cursor.lead > 0, func() { s.cursor.lead -= 0.5 })

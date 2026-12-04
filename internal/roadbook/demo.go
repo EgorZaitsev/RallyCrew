@@ -5,7 +5,7 @@ func Demo() []Group {
 	groups := []Group{
 		{Distance: 0, Commands: []string{"Старт", "100 прямо"}},
 		{Distance: 65, Commands: []string{"Правый 4", "длинный"}},
-		{Distance: 165, Commands: []string{"Через гребень", "левый 3"}},
+		{Distance: 165, Commands: []string{"Через перегиб", "левый 3"}},
 		{Distance: 285, Commands: []string{"Правый 2", "не резать"}},
 		{Distance: 375, Commands: []string{"Торможение", "остановка у знака"}},
 		{Distance: 410, Commands: []string{"Разгон", "держись левее"}},
@@ -36,5 +36,6 @@ func Demo() []Group {
 			groups[i].Symbols = append(groups[i].Symbols, symbols)
 		}
 	}
+	prepareCues(groups)
 	return groups
 }

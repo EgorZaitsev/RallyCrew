@@ -70,6 +70,7 @@ func (s *Stage) drawOverlay(p *winui.Canvas) {
 	// The main window stops painting when minimized. Read the client's latest
 	// snapshot on the overlay's timer so the call tracks the car independently.
 	st, online := s.c.State()
+	st = s.readerState(st)
 	p.Fill(0, 0, overlayWidth, overlayHeight, stageBG)
 	p.Fill(0, 0, 6, overlayHeight, stageRed)
 	cur := s.cursor
@@ -99,16 +100,17 @@ func (s *Stage) drawOverlay(p *winui.Canvas) {
 		p.Text(26, 69, 1040, 80, 40, stageDisplay, 650, stageIvory, "Стенограмма не загружена")
 		return
 	}
-	if s.readerSettings.Icons {
+	if s.readerSettings.viewMode() == "icons" {
 		s.drawRibbon(p, st, idx, image.Rect(26, 47, 1074, overlayHeight-14), false)
 		return
 	}
+	next := s.nextCalls(st.Groups, idx)
 	bottom := 181
-	if s.readerSettings.Next == "hide" {
+	if len(next) == 0 {
 		bottom = overlayHeight - 14
 	}
 	s.drawOverlayCall(p, st.Groups[idx], image.Rect(26, 47, 1074, bottom), false, false)
-	if s.readerSettings.Next == "hide" {
+	if len(next) == 0 {
 		return
 	}
 	dim := s.readerSettings.Next == "dim"
@@ -116,8 +118,7 @@ func (s *Stage) drawOverlay(p *winui.Canvas) {
 	if dim {
 		ink = stageDimInk
 	}
-	for i := 0; i < 2 && idx+1+i < len(st.Groups); i++ {
-		g := st.Groups[idx+1+i]
+	for i, g := range next {
 		x := 26 + i*535
 		p.Fill(x, 191, 509, 1, stageLine)
 		p.Text(x, 198, 312, 29, 19, stageMono, 600, ink, fmt.Sprintf("ДАЛЬШЕ   %.0f м", g.Distance))
@@ -125,6 +126,10 @@ func (s *Stage) drawOverlay(p *winui.Canvas) {
 	}
 }
 func (s *Stage) drawOverlayCall(p *winui.Canvas, g roadbook.Group, b image.Rectangle, next, dim bool) {
+	if s.readerSettings.viewMode() == "hybrid" {
+		s.drawStageHybrid(p, g, b, next, dim)
+		return
+	}
 	size, minSize := 48, 24
 	ink := uint32(stageIvory)
 	if next {

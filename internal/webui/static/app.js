@@ -1,4 +1,4 @@
-"use strict";
+import {buildPages, visiblePages, unitStarts} from "./reader-pages.mjs";
 
 const $ = id => document.getElementById(id);
 const query = new URLSearchParams(location.search);
@@ -19,31 +19,53 @@ function remember() {
 }
 remember();
 
-const viewKey = "rallycrew.reader.mode", nextKey = "rallycrew.reader.next";
-let signsVisible = false;
+const viewKey = "rallycrew.reader.mode", nextKey = "rallycrew.reader.next", countKey = "rallycrew.reader.count";
+const packKey = "rallycrew.reader.signPack", packSelect = $("signPack");
+const layoutKey = "rallycrew.reader.signLayout", layoutSelect = $("signLayout");
+let readerMode = "text";
 try {
-  signsVisible = localStorage.getItem(viewKey) === "signs";
+  const savedMode = localStorage.getItem(viewKey);
+  if (["text","signs","hybrid"].includes(savedMode)) readerMode = savedMode;
   const saved = localStorage.getItem(nextKey);
   if (["hidden","muted","full"].includes(saved)) $("nextStyle").value = saved;
+  const count = localStorage.getItem(countKey);
+  if (["0","1","2","3"].includes(count)) $("commandCount").value = count;
+  const pack = localStorage.getItem(packKey);
+  if (Array.from(packSelect.options).some(option => option.value === pack)) packSelect.value = pack;
+  if (localStorage.getItem(layoutKey) === "ribbon") layoutSelect.value = "ribbon";
 } catch { /* The controls still work when storage is disabled. */ }
 function applyReaderOptions() {
-  $("textMode").setAttribute("aria-pressed", String(!signsVisible));
+  const signsVisible = readerMode === "signs";
+  $("textMode").setAttribute("aria-pressed", String(readerMode === "text"));
   $("signMode").setAttribute("aria-pressed", String(signsVisible));
+  $("mixedMode").setAttribute("aria-pressed", String(readerMode === "hybrid"));
   const next = document.querySelector(".next");
   next.hidden = signsVisible || $("nextStyle").value === "hidden";
   next.dataset.style = $("nextStyle").value;
   $("textCall").hidden = signsVisible;
+  $("textCall").dataset.mode = readerMode;
   $("signHud").hidden = !signsVisible;
   $("signHud").dataset.style = $("nextStyle").value;
+  $("signHud").dataset.layout = layoutSelect.value;
+  layoutSelect.closest("label").hidden = !signsVisible;
 }
-function setSigns(visible) {
-  signsVisible = visible;
-  try { localStorage.setItem(viewKey, visible ? "signs" : "text"); } catch {}
+function setMode(mode) {
+  readerMode = mode;
+  try { localStorage.setItem(viewKey, mode); } catch {}
   applyReaderOptions();
   render();
 }
-$("textMode").onclick = () => setSigns(false);
-$("signMode").onclick = () => setSigns(true);
+$("textMode").onclick = () => setMode("text");
+$("signMode").onclick = () => setMode("signs");
+$("mixedMode").onclick = () => setMode("hybrid");
+packSelect.onchange = () => {
+  try { localStorage.setItem(packKey, packSelect.value); } catch {}
+  render();
+};
+$("commandCount").onchange = () => {
+  try { localStorage.setItem(countKey, $("commandCount").value); } catch {}
+  render();
+};
 $("nextStyle").onchange = () => {
   try { localStorage.setItem(nextKey, $("nextStyle").value); } catch {}
   applyReaderOptions();
@@ -53,6 +75,7 @@ applyReaderOptions();
 
 let state, socket, connected = false, retry = 300, pending = false, failedConnect = false;
 let manual = null, lastBook, lastAttempt, lastCrew, noticeTimer;
+let readerPages = [], pageLimit;
 let finishID = "", historyVersion = 0, chartVersion = 0, results = [], plotted = [];
 const statuses = {idle:"Ожидает старта", running:"На дистанции", finished:"Финиш", interrupted:"Попытка прервана", restart:"Рестарт"};
 const nf = new Intl.NumberFormat("ru-RU", {maximumFractionDigits:0});
@@ -156,7 +179,7 @@ function carIndex(groups, distance) {
 function currentIndex() {
   if (manual !== null) return manual;
   const s = state?.attempt?.sample;
-  return carIndex(state?.groups || [], (s?.distance || 0) + (s?.speed || 0) * Number($("lead").value));
+  return carIndex(readerPages, (s?.distance || 0) + (s?.speed || 0) * Number($("lead").value));
 }
 const viewport = $("signViewport"), rail = $("signRail");
 let stripKey = "", stripIndex = -1, stripAttempt, stripBook, slide, slideTimer;
@@ -167,11 +190,14 @@ function symbolTile(token) {
   tile.dataset.id = id;
   tile.setAttribute("aria-hidden", "true");
   img.alt = "";
+  const base = "/signs/" + id + ".png";
   img.onerror = () => {
-    if (!img.src.endsWith("/unknown.png")) img.src = "/signs/unknown.png";
+    const path = img.getAttribute("src");
+    if (path !== base && path !== "/signs/unknown.png") img.src = base;
+    else if (path !== "/signs/unknown.png") img.src = "/signs/unknown.png";
     else { img.remove(); tile.classList.add("missing"); }
   };
-  img.src = "/signs/" + id + ".png";
+  img.src = packSelect.value === "rallycrew" ? base : "/signs/" + packSelect.value + "/" + id + ".png";
   tile.append(img);
   if (/^\d+(?:[.,]\d+)?$/.test(token?.value) && !id.endsWith("-" + token.value)) {
     const number = document.createElement("span");
@@ -181,61 +207,91 @@ function symbolTile(token) {
   }
   return tile;
 }
+function phraseTokens(group,i) {
+  if (group.symbols?.[i]?.length) return group.symbols[i];
+  const extras = group.extras?.[i];
+  const primary = group.signs?.[i] || "unknown";
+  const tokens = [{id:primary}, ...(Array.isArray(extras) ? extras : []).map(id => ({id, role:"modifier"}))];
+  const metres = group.commands[i].match(/^\s*(\d+)\s*м(?:\s|[—–.,-]|$)/u);
+  if (metres) {
+    if (primary === "distance") tokens[0].value = metres[1];
+    else tokens.unshift({id:"distance",value:metres[1]});
+  }
+  return tokens;
+}
+function commandUnits(group) {
+  const starts = group.units || unitStarts(group);
+  return starts.map((from,i) => {
+    const commands = group.commands.slice(from,starts[i+1] ?? group.commands.length);
+    const tokens = commands.flatMap((_,j) => phraseTokens(group,from+j));
+    const distances = [], signs = [];
+    for (const token of tokens) {
+      if (token?.id === "distance" && /^\d+(?:[.,]\d+)?$/.test(token.value)) distances.push(token.value + " м");
+      else signs.push(token);
+    }
+    const mainIndex = signs.findIndex(t => t && t.role !== "modifier");
+    const [main] = signs.splice(Math.max(0,mainIndex),1);
+    return {text:commands.join(" · "),main,qualifiers:signs,distance:distances.join(" · ")};
+  });
+}
 function signGroup(group, first) {
   const row = document.createElement("div");
   row.className = "signGroup" + (first ? " active" : "");
   row.setAttribute("role","group");
   row.setAttribute("aria-label", (first ? "Текущая отметка, " : "Следующая отметка, ") + nf.format(group.distance) + " м");
-  let firstMain;
-  for (const [i, command] of group.commands.entries()) {
-    const phrase = document.createElement("span");
-    phrase.className = "signPhrase";
-    phrase.setAttribute("role","img");
-    phrase.setAttribute("aria-label",command);
-    let tokens = group.symbols?.[i];
-    if (!tokens?.length) {
-      const extras = group.extras?.[i];
-      const primary = group.signs?.[i] || "unknown";
-      tokens = [{id:primary}, ...(Array.isArray(extras) ? extras : []).map(id => ({id, role:"modifier"}))];
-      const metres = command.match(/^\s*(\d+)\s*м(?:\s|[—–.,-]|$)/u);
-      if (metres) {
-        if (primary === "distance") tokens[0].value = metres[1];
-        else tokens.unshift({id:"distance",value:metres[1]});
-      }
-    }
-    const digits = tokens.filter(t => t?.id === "distance" && /^\d+(?:[.,]\d+)?$/.test(t.value));
-    for (const token of tokens) {
-      if (digits.includes(token)) continue;
-      phrase.append(symbolTile(token));
-    }
-    const main = phrase.querySelector(".symbol:not(.modifier)");
-    // Keep the manoeuvre first on screen, followed by its qualifiers in their
-    // authored order. Its accessible name carries the complete spoken phrase.
-    if (main) phrase.prepend(main);
-    firstMain ||= main;
-    let owner = main || phrase.firstElementChild;
-    if (!owner) {
-      owner = document.createElement("span");
-      owner.className = "symbol distanceOnly";
-      phrase.append(owner);
-    }
-    if (digits.length) {
+  for (const unit of commandUnits(group)) {
+    const card = document.createElement("div");
+    card.className = "signUnit";
+    card.setAttribute("role","img");
+    card.setAttribute("aria-label",unit.text);
+    const main = unit.main ? symbolTile(unit.main) : document.createElement("span");
+    if (!unit.main) main.className = "symbol distanceOnly";
+    main.classList.add("unitMain");
+    if (unit.distance) {
       const badge = document.createElement("span");
       badge.className = "distanceBadge";
-      badge.textContent = digits.map(t => t.value + " м").join(" · ");
-      badge.setAttribute("aria-hidden","true");
-      owner.append(badge);
+      badge.textContent = unit.distance;
+      main.append(badge);
     }
-    row.append(phrase);
+    card.append(main);
+    if (unit.qualifiers.length) {
+      const strip = document.createElement("span");
+      strip.className = "qualifiers";
+      // Fill rows in spoken order. Long calls extend sideways, retaining every sign.
+      strip.style.setProperty("--columns",String(Math.ceil(unit.qualifiers.length/2)));
+      for (const token of unit.qualifiers) {
+        const tile = symbolTile(token);
+        tile.classList.add("modifier");
+        strip.append(tile);
+      }
+      card.append(strip);
+    }
+    row.append(card);
   }
-  // A spoken distance may precede the manoeuvre. Centre the turn itself.
-  const anchor = firstMain || row.querySelector(".symbol");
-  if (anchor) anchor.classList.add("anchor");
+  const anchor = row.querySelector(".unitMain:not(.modifier):not(.distanceOnly)") || row.querySelector(".unitMain");
+  if (anchor) {
+    anchor.classList.add("anchor");
+    anchor.parentElement.classList.add("focusedUnit");
+  }
   return row;
 }
 function centerTile(tile) {
   if (tile) viewport.scrollLeft = tile.offsetLeft + tile.offsetWidth/2 - viewport.clientWidth/2;
 }
+layoutSelect.onchange = () => {
+  try { localStorage.setItem(layoutKey, layoutSelect.value); } catch {}
+  finishSlide();
+  // Keep the sign the reader has scrolled to in place as the row changes shape.
+  const middle = viewport.scrollLeft + viewport.clientWidth/2;
+  let nearest, distance = Infinity;
+  for (const tile of rail.querySelectorAll(".symbol")) {
+    const gap = Math.abs(tile.offsetLeft + tile.offsetWidth/2 - middle);
+    if (gap < distance) { nearest = tile; distance = gap; }
+  }
+  const before = nearest && nearest.offsetLeft + nearest.offsetWidth/2;
+  $("signHud").dataset.layout = layoutSelect.value;
+  if (nearest) viewport.scrollLeft += nearest.offsetLeft + nearest.offsetWidth/2 - before;
+};
 function finishSlide() {
   if (!slide) return;
   clearTimeout(slideTimer);
@@ -244,16 +300,15 @@ function finishSlide() {
   rail.querySelector(".departing")?.remove();
   centerTile(rail.querySelector(".active .anchor"));
 }
-function renderStrip(groups, idx) {
-  const shown = groups.slice(idx, idx + ($("nextStyle").value === "hidden" ? 1 : 3));
-  const key = JSON.stringify([idx, shown, lastAttempt]);
+function renderStrip(shown, idx) {
+  const key = JSON.stringify([idx, shown, lastAttempt, packSelect.value]);
   if (key === stripKey) return;
   const outgoing = rail.querySelector(".active"), oldAnchor = outgoing?.querySelector(".anchor");
   const oldX = oldAnchor?.getBoundingClientRect().left;
-  const advance = oldAnchor && idx > stripIndex && stripBook === lastBook && stripAttempt === lastAttempt
+  const advance = oldAnchor && idx > stripIndex && stripBook === readerPages && stripAttempt === lastAttempt
     && !matchMedia("(prefers-reduced-motion: reduce)").matches;
   finishSlide();
-  stripKey = key; stripIndex = idx; stripAttempt = lastAttempt; stripBook = lastBook;
+  stripKey = key; stripIndex = idx; stripAttempt = lastAttempt; stripBook = readerPages;
   rail.replaceChildren(...shown.map((g,i) => signGroup(g,i === 0)));
   if (advance) {
     rail.querySelector(".active")?.classList.add("arriving");
@@ -272,33 +327,53 @@ function renderStrip(groups, idx) {
 for (const event of ["pointerdown","wheel","keydown"]) viewport.addEventListener(event,finishSlide,{passive:true});
 let stripWidth = 0;
 new ResizeObserver(() => {
-  if (!signsVisible || stripWidth === viewport.clientWidth) return;
+  if (readerMode !== "signs" || stripWidth === viewport.clientWidth) return;
   stripWidth = viewport.clientWidth;
   finishSlide();
   centerTile(rail.querySelector(".active .anchor"));
 }).observe(viewport);
-function renderReader(groups, sample) {
+const phraseKeys = new WeakMap();
+function renderWords(target, group) {
+  const key = JSON.stringify([readerMode,group,packSelect.value]);
+  if (phraseKeys.get(target) === key) return;
+  phraseKeys.set(target,key);
+  if (readerMode !== "hybrid" || !group) {
+    target.textContent = group ? group.commands.join("\n") : "Стенограмма не загружена";
+    return;
+  }
+  const rows = commandUnits(group).map(unit => {
+    const row = document.createElement("span"), words = document.createElement("span");
+    row.className = "hybridPhrase";
+    words.textContent = unit.text;
+    row.append(symbolTile(unit.main || {id:"distance"}),words);
+    return row;
+  });
+  target.replaceChildren(...rows);
+}
+function renderReader(sample) {
   const idx = currentIndex();
-  const current = groups[idx];
+  const shown = visiblePages(readerPages,idx,pageLimit,$("nextStyle").value !== "hidden");
+  const current = shown[0];
   $("at").textContent = current ? nf.format(current.distance) + " м" : "";
   const call = $("current");
-  call.textContent = current ? current.commands.join("\n") : "Стенограмма не загружена";
+  renderWords(call,current);
   call.classList.toggle("phrases", (current?.commands.length || 0) > 1);
   $("follow").textContent = manual === null ? "У машины" : "Ручное листание";
   const gap = current && sample ? current.distance - sample.distance : null;
-  $("gap").textContent = gap === null ? "" : gap > 0 ? nf.format(gap) + " м до отметки" : "Отметка пройдена · " + nf.format(-gap) + " м";
+  $("gap").textContent = gap === null ? "" : Math.abs(gap) < 0.5 ? "На отметке" :
+    gap > 0 ? nf.format(gap) + " м до отметки" : "Отметка пройдена · " + nf.format(-gap) + " м";
   document.querySelectorAll(".next li").forEach((li,i) => {
-    const group = groups[idx+i+1];
+    const group = shown[i+1];
     li.hidden = !group;
     if (group) {
       li.children[0].textContent = nf.format(group.distance) + " м";
-      li.children[1].textContent = group.commands.join("\n");
+      renderWords(li.children[1],group);
     }
   });
-  if (signsVisible) renderStrip(groups,idx);
+  if (readerMode === "signs") renderStrip(shown,idx);
   else { finishSlide(); stripKey = ""; stripIndex = -1; }
   $("prev").disabled = !current || idx <= 0;
-  $("next").disabled = !current || idx >= groups.length - 1;
+  $("next").disabled = !current || idx >= readerPages.length - 1;
   $("auto").disabled = manual === null;
 }
 function renderCrew(members) {
@@ -334,6 +409,13 @@ function render() {
   const groups = state.groups || [];
   const book = JSON.stringify([state.route,state.direction,groups]);
   if (lastBook !== book || lastAttempt !== attempt.id) manual = null;
+  const limit = Number($("commandCount").value);
+  if (lastBook !== book || pageLimit !== limit) {
+    const position = manual === null ? null : readerPages[manual]?.distance;
+    readerPages = buildPages(groups,limit);
+    pageLimit = limit;
+    if (position != null) manual = carIndex(readerPages,position);
+  }
   lastBook = book;
   lastAttempt = attempt.id;
   const available = connected && !pending;
@@ -349,7 +431,7 @@ function render() {
   }
   $("attemptStatus").textContent = (attempt.paused ? "Пауза · время СУ остановилось" : statuses[attempt.status] || "Ожидает старта") +
     (running && !members[state.pilot]?.signal ? " · Ожидаем телеметрию, позиция сохранена" : "");
-  renderReader(groups,s);
+  renderReader(s);
   renderCrew(members);
   $("invite").disabled = !state.invite;
   $("personal").hidden = !(seat === "b" && key);
@@ -370,7 +452,7 @@ function render() {
 }
 function step(n) {
   const idx = currentIndex() + n;
-  if (idx >= 0 && idx < (state?.groups || []).length) { manual = idx; render(); }
+  if (idx >= 0 && idx < readerPages.length) { manual = idx; render(); }
 }
 $("prev").onclick = () => step(-1);
 $("next").onclick = () => step(1);

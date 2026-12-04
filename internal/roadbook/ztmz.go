@@ -13,11 +13,13 @@ import (
 )
 
 type Group struct {
-	Distance float64    `json:"distance"`
-	Commands []string   `json:"commands"`
-	Signs    []string   `json:"signs,omitempty"`
-	Extras   [][]string `json:"extras,omitempty"`
-	Symbols  [][]Symbol `json:"symbols,omitempty"`
+	Distance  float64    `json:"distance"`
+	Commands  []string   `json:"commands"`
+	Signs     []string   `json:"signs,omitempty"`
+	Extras    [][]string `json:"extras,omitempty"`
+	Symbols   [][]Symbol `json:"symbols,omitempty"`
+	CueUnits  []int      `json:"cueUnits,omitempty"`  // first phrase of each indivisible call
+	CueStarts []float64  `json:"cueStarts,omitempty"` // estimated display distance per phrase
 }
 
 var separators = strings.NewReplacer(":", ",", "/", ",")
@@ -97,5 +99,6 @@ func Parse(r io.Reader) ([]Group, error) {
 		groups = append(groups, *group)
 	}
 	sort.Slice(groups, func(i, j int) bool { return groups[i].Distance < groups[j].Distance })
+	prepareCues(groups)
 	return groups, nil
 }

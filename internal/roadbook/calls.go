@@ -71,6 +71,7 @@ func spokenCalls(fields []string) ([]spokenCall, error) {
 	var primary string
 	var extras []string
 	var hasManoeuvre bool
+	var separateNextModifier bool
 	var symbols []Symbol
 	var gap string
 	var lead, body strings.Builder
@@ -98,6 +99,7 @@ func spokenCalls(fields []string) ([]spokenCall, error) {
 		}
 		gap = ""
 		primary, extras, hasManoeuvre = "", nil, false
+		separateNextModifier = false
 		symbols = nil
 		lead.Reset()
 		body.Reset()
@@ -140,11 +142,15 @@ func spokenCalls(fields []string) ([]spokenCall, error) {
 			mod.text += " " + modValue + " м"
 		}
 		if mod.text != "" {
+			ownClause := strings.HasPrefix(mod.text, ", ")
 			if body.Len() == 0 {
 				mod.text = strings.TrimPrefix(mod.text, ", ")
-			} else if !strings.HasPrefix(mod.text, ",") {
+			} else if !ownClause && separateNextModifier {
+				body.WriteString(", ")
+			} else if !ownClause {
 				body.WriteByte(' ')
 			}
+			separateNextModifier = ownClause
 			body.WriteString(mod.text)
 			sym := hudSymbol(token, mod, "modifier")
 			if modValue != "" {

@@ -13,10 +13,11 @@ func TestSpokenCalls(t *testing.T) {
 		line string
 		want []string
 	}{
-		{"3,100,6_left/over_small_crest/60/small_crest/50,4_right/over_dip", []string{"100 м — левый 6 через малый гребень", "60 м — малый гребень", "50 м — правый 4 через впадину"}},
-		{"48,long_crest/continues/100,and/jump", []string{"длинный гребень, продолжается 100 м", "и трамплин"}},
+		{"3,100,6_left/over_small_crest/60/small_crest/50,4_right/over_dip", []string{"100 м — левый 6 через бугор", "60 м — бугор", "50 м — правый 4 через впадину"}},
+		{"48,long_crest/continues/100,and/jump", []string{"длинный перегиб, продолжается 100 м", "и трамплин"}},
+		{"2067,3_left/dont_cut/very_long/opens_to_6", []string{"левый 3, не резать, очень длинный, раскрывается до 6"}},
 		{"100,5_right/tightens/short,3_left # short 3", []string{"правый 5, сужается", "короткий левый 3"}},
-		{"50,into/keep_middle/over_crest/60", []string{"сразу держись середины через гребень", "60 м"}},
+		{"50,into/keep_middle/over_crest/60", []string{"сразу держись середины через перегиб", "60 м"}},
 		{"51,3_left/dont_cut/opens_to_6/logs_inside", []string{"левый 3, не резать, раскрывается до 6, брёвна внутри"}},
 		{"52,50,custom_X/over_dip", []string{"50 м — custom_X через впадину"}},
 		{"54,70,jump > Дословно: гребень / 50!", []string{"Дословно: гребень / 50!"}},

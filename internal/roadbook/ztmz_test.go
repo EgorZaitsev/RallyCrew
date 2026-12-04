@@ -16,6 +16,8 @@ func TestParse(t *testing.T) {
 		{Distance: 5, Commands: []string{"сразу"}, Signs: []string{""}, Extras: [][]string{nil}, Symbols: [][]Symbol{{{ID: "into", Role: "modifier"}}}},
 		{Distance: 20, Commands: []string{"левый 3 длинный", "foo_x", "финиш"}, Signs: []string{"left-3", "", "finish"}, Extras: [][]string{nil, nil, nil}, Symbols: [][]Symbol{{{ID: "left-3"}, {ID: "long", Role: "modifier"}}, {{ID: "unknown"}}, {{ID: "finish"}}}},
 	}
+	want[0].CueUnits, want[0].CueStarts = []int{0}, []float64{5}
+	want[1].CueUnits, want[1].CueStarts = []int{0, 1, 2}, []float64{20, 45, 70}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%#v", got)
 	}
