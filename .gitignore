@@ -1,0 +1,8 @@
+/rallycrew.exe
+/.qa-*
+*.sqlite
+*.sqlite-*
+*.jsonl
+*.pacenote
+*.rallycrew.bak
+__pycache__/

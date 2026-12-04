@@ -1,0 +1,690 @@
+package desktop
+
+import (
+	"context"
+	"fmt"
+	"image"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"time"
+
+	"rallycrew/internal/deskclient"
+	"rallycrew/internal/roadbook"
+	"rallycrew/internal/winui"
+)
+
+const (
+	stageBG      = 0x171916
+	stagePanel   = 0x252722
+	stageLine    = 0x42443D
+	stageIvory   = 0xF5EFDF
+	stageMuted   = 0xB8B8A9
+	stageDimInk  = 0xB6B6B6
+	stageRed     = 0xF94227
+	stageAmber   = 0xF3BA71
+	stageGreen   = 0xAED9A1
+	stageFont    = "Segoe UI"
+	stageDisplay = "Bahnschrift"
+	stageMono    = "Consolas"
+)
+
+type stageHit struct {
+	x, y, w, h int
+	act        func()
+}
+
+type Stage struct {
+	ctx            context.Context
+	w              *winui.Window
+	c              *deskclient.Client
+	leave          func()
+	view           string
+	online, busy   bool
+	state          deskclient.State
+	cursor         stageCursor
+	hits           []stageHit
+	done           chan func()
+	notice         string
+	until          time.Time
+	results        stageResults
+	full           []string
+	fullAt         string
+	fullPage       int
+	readerSettings stageReaderSettings
+	settingsPath   string
+	overlay        stageOverlay
+	ribbon         stageRibbonState
+}
+
+func NewStage(ctx context.Context, w *winui.Window, c *deskclient.Client, leave func()) *Stage {
+	path := stageSettingsPath()
+	return &Stage{ctx: ctx, w: w, c: c, leave: leave, view: "room", cursor: stageCursor{manual: -1}, done: make(chan func(), 1), readerSettings: readStageSettings(path), settingsPath: path}
+}
+
+func (s *Stage) notify(text string) { s.notice, s.until = text, time.Now().Add(5*time.Second) }
+
+// All state used by painting and hit-testing belongs to the window thread.
+func (s *Stage) work(task func(context.Context) (func(), error)) {
+	if s.busy {
+		return
+	}
+	s.busy = true
+	go func() {
+		ctx, cancel := context.WithTimeout(s.ctx, 15*time.Second)
+		defer cancel()
+		complete, err := task(ctx)
+		select {
+		case <-s.ctx.Done():
+		case s.done <- func() {
+			s.busy = false
+			if err != nil {
+				s.w.Message("RallyCrew", err.Error())
+				return
+			}
+			if complete != nil {
+				complete()
+			}
+		}:
+		}
+	}()
+}
+
+func (s *Stage) hit(x, y, w, h int, act func()) { s.hits = append(s.hits, stageHit{x, y, w, h, act}) }
+
+func (s *Stage) button(p *winui.Canvas, x, y, w, h int, label string, primary, enabled bool, act func()) {
+	bg, fg := uint32(stagePanel), uint32(stageIvory)
+	if primary {
+		bg, fg = stageRed, stageBG
+	}
+	if !enabled {
+		bg, fg = 0x232520, 0x838579
+	} else if p.Hot(x, y, w, h) {
+		if primary {
+			bg = 0xFF6B4E
+		} else {
+			bg = 0x363930
+		}
+	}
+	p.Fill(x, y, w, h, bg)
+	if !primary {
+		p.Fill(x, y+h-1, w, 1, stageLine)
+	}
+	p.Text(x+12, y+(h-23)/2, w-18, 23, 16, stageFont, 600, fg, label)
+	if enabled {
+		s.hit(x, y, w, h, act)
+	}
+}
+
+func (s *Stage) Draw(p *winui.Canvas) {
+	select {
+	case f := <-s.done:
+		f()
+	default:
+	}
+	next, online := s.c.State()
+	previous := s.state
+	if next.Pilot != "" {
+		if (s.cursor.manual >= 0 || len(s.full) > 0) && (next.Attempt.ID != previous.Attempt.ID || next.Route != previous.Route || next.Direction != previous.Direction || !reflect.DeepEqual(next.Groups, previous.Groups)) {
+			s.cursor.manual = -1
+			s.full = nil
+		}
+		if previous.Attempt.Status != "running" && next.Attempt.Status == "running" && s.view == "room" {
+			s.view = "reader"
+		}
+		s.state = next
+	}
+	s.online = online
+	s.hits = s.hits[:0]
+	p.Fill(0, 0, 1100, 720, stageBG)
+	p.Fill(0, 0, 1100, 4, stageRed)
+	p.Text(38, 18, 187, 42, 30, stageDisplay, 700, stageIvory, "RALLYCREW")
+	tabs := []struct {
+		id, title string
+		x, width  int
+	}{{"room", "Комната", 259, 94}, {"reader", "Стенограмма", 365, 136}, {"results", "Результаты", 508, 122}}
+	for _, tab := range tabs {
+		color := uint32(stageMuted)
+		if s.view == tab.id {
+			color = stageIvory
+			p.Fill(tab.x, 60, tab.width-12, 3, stageRed)
+		}
+		p.Text(tab.x, 28, tab.width, 26, 17, stageFont, 600, color, tab.title)
+		id := tab.id
+		if !s.busy {
+			p.Hot(tab.x-3, 10, tab.width, 54)
+			s.hit(tab.x-3, 10, tab.width, 54, func() {
+				s.full = nil
+				s.view = id
+				if id == "results" {
+					s.loadResults()
+				}
+			})
+		}
+	}
+	status, color := "В комнате", uint32(stageGreen)
+	if !online {
+		status, color = "Переподключение", stageAmber
+	}
+	if s.state.Demo && online {
+		status = "Демокомната"
+	}
+	p.Fill(790, 36, 7, 7, color)
+	p.Text(807, 27, 172, 26, 16, stageFont, 500, stageMuted, status)
+	s.button(p, 980, 18, 82, 38, "Выйти", false, true, func() {
+		if s.w.Confirm("Выйти из комнаты?", "Вернуться в главное меню RallyCrew?") {
+			s.closeOverlay()
+			s.leave()
+		}
+	})
+	p.Fill(38, 64, 1024, 1, stageLine)
+	if len(s.full) > 0 {
+		s.drawFull(p)
+		return
+	}
+	switch s.view {
+	case "results":
+		s.drawResults(p)
+	case "reader":
+		s.drawReader(p)
+	default:
+		s.drawRoom(p)
+	}
+	if s.busy || time.Now().Before(s.until) {
+		note := s.notice
+		if s.busy {
+			note = "Запрос к комнате…"
+		}
+		p.Fill(38, 687, 1024, 27, stagePanel)
+		p.Text(50, 689, 1004, 22, 15, stageFont, 600, stageIvory, note)
+	}
+}
+
+func (s *Stage) Click(x, y int) {
+	for i := len(s.hits) - 1; i >= 0; i-- {
+		r := s.hits[i]
+		if x >= r.x && x < r.x+r.w && y >= r.y && y < r.y+r.h {
+			r.act()
+			return
+		}
+	}
+}
+
+func (s *Stage) Key(v int) {
+	if len(s.full) > 0 {
+		switch v {
+		case 27:
+			s.full = nil
+		case 37:
+			s.fullPage = max(0, s.fullPage-1)
+		case 39:
+			s.fullPage = min((len(s.full)-1)/10, s.fullPage+1)
+		}
+		return
+	}
+	if s.view != "reader" {
+		return
+	}
+	switch v {
+	case 37:
+		s.step(-1)
+	case 39:
+		s.step(1)
+	case 36:
+		s.followCar()
+	case 33:
+		if s.readerSettings.Icons {
+			s.moveRibbon(-1)
+		}
+	case 34:
+		if s.readerSettings.Icons {
+			s.moveRibbon(1)
+		}
+	}
+}
+
+func (s *Stage) followCar() {
+	s.cursor.manual = -1
+	r := &s.ribbon
+	if r.index >= 0 && r.index < len(r.path.groups) {
+		r.selected = r.path.groups[r.index].focus
+	}
+}
+
+func (s *Stage) step(n int) {
+	sample := s.state.Attempt.Sample
+	s.cursor.step(n, s.state.Groups, sample.Distance, sample.Speed)
+}
+
+func stageStatus(status string) string {
+	switch status {
+	case "running":
+		return "На дистанции"
+	case "finished":
+		return "Финиш"
+	case "interrupted":
+		return "Прервана"
+	case "restart":
+		return "Рестарт"
+	}
+	return "Ожидает старта"
+}
+
+func (s *Stage) command(action, name string, official *float64, after func()) {
+	a := s.state.Attempt.ID
+	pilot := s.state.Pilot
+	s.work(func(ctx context.Context) (func(), error) {
+		return after, s.c.Action(ctx, action, a, pilot, name, official)
+	})
+}
+
+func (s *Stage) finish() {
+	// Keep the observed attempt identity across native modal message loops.
+	id, pilot := s.state.Attempt.ID, s.state.Pilot
+	label := "Телеметрия " + stageClock(s.state.Attempt.Sample.Time) + ". Оставьте поле пустым или введите итог DR2 со штрафом (например, 1:12,345)."
+	raw := ""
+	for {
+		value, ok := s.w.Input("Время на финише", label, raw)
+		if !ok {
+			return
+		}
+		official, err := stageOfficial(value)
+		if err != nil {
+			raw = value
+			s.w.Message("Время на финише", err.Error())
+			continue
+		}
+		s.work(func(ctx context.Context) (func(), error) {
+			err := s.c.Action(ctx, "finish", id, pilot, "", official)
+			return func() { s.view = "results"; s.loadResultsFor(id) }, err
+		})
+		return
+	}
+}
+
+func (s *Stage) upload() {
+	path, ok := s.w.ChooseFile()
+	if !ok {
+		return
+	}
+	defaultName := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	name, ok := s.w.Input("Выбор участка", "Название спецучастка", defaultName)
+	if !ok {
+		return
+	}
+	initial := s.state.Direction
+	if initial == "" {
+		initial = "Прямое"
+	}
+	way, ok := s.w.Input("Выбор участка", "Направление движения", initial)
+	if !ok {
+		return
+	}
+	s.work(func(ctx context.Context) (func(), error) {
+		return func() { s.notify("Стенограмма загружена.") }, s.c.Book(ctx, name, way, path)
+	})
+}
+
+func (s *Stage) copyInvite() {
+	if err := s.w.Copy(s.state.Invite); err != nil {
+		s.w.Message("Приглашение", s.state.Invite)
+		return
+	}
+	s.notify("Приглашение скопировано.")
+}
+
+func (s *Stage) drawRoom(p *winui.Canvas) {
+	st := s.state
+	p.Text(38, 88, 740, 58, 47, stageDisplay, 700, stageIvory, "Комната экипажа")
+	s.button(p, 832, 96, 230, 41, "Копировать приглашение", false, st.Invite != "", s.copyInvite)
+	for i, id := range []string{"a", "b"} {
+		m := st.Members[id]
+		x := 38 + 520*i
+		p.Fill(x, 164, 504, 167, stagePanel)
+		role := "ШТУРМАН"
+		bar := uint32(stageIvory)
+		if st.Pilot == id {
+			role = "ПИЛОТ"
+			bar = stageRed
+		}
+		if id == s.c.Seat {
+			role += "   /   ВЫ"
+		}
+		p.Fill(x, 164, 5, 167, bar)
+		p.Text(x+22, 179, 450, 24, 15, stageDisplay, 700, bar, role)
+		name := m.Name
+		if name == "" {
+			name = "Ожидаем участника"
+		}
+		p.Text(x+22, 207, 460, 44, 31, stageFont, 650, stageIvory, name)
+		statuses := []string{"Вне комнаты", "EXE отключён", "Нет телеметрии"}
+		if m.Online {
+			statuses[0] = "В комнате"
+		}
+		if m.Sender {
+			statuses[1] = "EXE подключён"
+		}
+		if m.Signal {
+			statuses[2] = "Есть телеметрия"
+		}
+		p.Text(x+22, 261, 468, 26, 16, stageFont, 450, stageMuted, strings.Join(statuses, "   ·   "))
+		if s.c.Seat == id {
+			p.Text(x+22, 294, 170, 23, 15, stageFont, 600, stageIvory, "Изменить имя")
+			if s.online && !s.busy {
+				p.Hot(x+10, 284, 172, 45)
+				s.hit(x+10, 284, 172, 45, func() {
+					if n, ok := s.w.Input("Экипаж", "Ваше имя", m.Name); ok {
+						s.command("name", n, nil, nil)
+					}
+				})
+			}
+		}
+		if msg := st.SourceErrors[id]; msg != "" {
+			errorX := x + 22
+			if s.c.Seat == id {
+				errorX += 158
+			}
+			p.Text(errorX, 295, x+492-errorX, 25, 15, stageFont, 500, stageAmber, "Ошибка UDP · подробнее")
+			p.Hot(errorX, 290, x+492-errorX, 40)
+			s.hit(errorX, 290, x+492-errorX, 40, func() { s.w.Message("Источник UDP", msg) })
+		}
+	}
+	track := st.Route
+	if track == "" {
+		track = "Выберите спецучасток"
+	}
+	p.Text(38, 361, 645, 23, 15, stageDisplay, 600, stageMuted, "СПЕЦУЧАСТОК")
+	p.Text(38, 387, 815, 59, 39, stageFont, 650, stageIvory, track)
+	subtitle := "Хост загружает текстовую стенограмму ZTMZ."
+	if len(st.Groups) > 0 {
+		subtitle = fmt.Sprintf("%s   /   Отметок в стенограмме: %d", st.Direction, len(st.Groups))
+	}
+	p.Text(39, 452, 650, 27, 18, stageFont, 450, stageMuted, subtitle)
+	live := st.Attempt.Status == "running"
+	available := s.online && !s.busy
+	if s.c.Seat == "a" {
+		s.button(p, 835, 433, 227, 42, "Загрузить .pacenote", false, available && !live, s.upload)
+	}
+	p.Fill(38, 511, 1024, 1, stageLine)
+	p.Text(38, 531, 500, 33, 23, stageFont, 650, stageIvory, stageStatus(st.Attempt.Status))
+	s.attemptButtons(p, 38, 577)
+	next := "a"
+	if st.Pilot == "a" {
+		next = "b"
+	}
+	if !live {
+		caption := "Сменить роли"
+		if st.Swap[st.Pilot] || st.Swap[next] {
+			caption = "Подтвердить смену"
+		}
+		s.button(p, 806, 577, 256, 43, caption, false, available && st.Members[next].Sender && !st.Swap[s.c.Seat], func() { s.command("swap", "", nil, nil) })
+		if st.Swap[s.c.Seat] {
+			p.Text(650, 631, 410, 26, 16, stageFont, 400, stageAmber, "Ожидаем подтверждения напарника.")
+		} else if !st.Members[next].Sender {
+			p.Text(550, 631, 512, 26, 16, stageFont, 400, stageMuted, "Для смены ролей напарник подключает свой EXE.")
+		}
+	}
+}
+
+func (s *Stage) attemptButtons(p *winui.Canvas, x, y int) {
+	st := s.state
+	available := s.online && !s.busy
+	pilot := s.c.Seat == st.Pilot
+	if st.Attempt.Status != "running" {
+		s.button(p, x, y, 185, 43, "Старт попытки", true, available && pilot && st.Members[s.c.Seat].Sender && len(st.Groups) > 0, func() { s.command("start", "", nil, func() { s.view = "reader" }) })
+		return
+	}
+	s.button(p, x, y, 140, 43, "Финиш", true, available && pilot, s.finish)
+	s.button(p, x+154, y, 144, 43, "Прервать", false, available && (pilot || s.c.Seat == "a"), func() {
+		id := s.state.Attempt.ID
+		if s.w.Confirm("Прервать попытку?", "Попытка останется в истории без финишного времени.") && id == s.state.Attempt.ID {
+			s.command("abort", "", nil, nil)
+		}
+	})
+	if st.Demo {
+		s.button(p, x+312, y, 140, 43, "Рестарт", false, available && pilot, func() { s.command("restart", "", nil, nil) })
+	}
+}
+
+func (s *Stage) drawReader(p *winui.Canvas) {
+	st := s.state
+	sample := st.Attempt.Sample
+	idx := s.cursor.index(st.Groups, sample.Distance, sample.Speed)
+	track := st.Route
+	if track == "" {
+		track = "Спецучасток"
+	}
+	p.Text(38, 84, 750, 44, 31, stageDisplay, 650, stageIvory, track)
+	if st.Direction != "" {
+		p.Text(39, 128, 430, 23, 16, stageFont, 400, stageMuted, st.Direction+" направление")
+	}
+	note := stageStatus(st.Attempt.Status)
+	color := uint32(stageMuted)
+	if !s.online {
+		note = "Связь потеряна · позиция сохранена"
+		color = stageAmber
+	} else if st.Attempt.Paused {
+		note = "Пауза"
+		color = stageAmber
+	} else if st.Attempt.Status == "running" && !st.Members[st.Pilot].Signal {
+		note = "Ожидаем телеметрию"
+		color = stageAmber
+	}
+	p.Text(708, 86, 354, 28, 17, stageFont, 550, color, note)
+	p.Text(508, 126, 150, 25, 16, stageFont, 500, stageMuted, "Следующие записи")
+	for _, choice := range []struct {
+		id, title string
+		x, width  int
+	}{
+		{"hide", "Скрыть", 665, 90}, {"dim", "Приглушить", 761, 132}, {"color", "Как текущая", 899, 163},
+	} {
+		s.readerChoice(p, choice.x, 119, choice.width, 33, choice.title, s.readerSettings.Next == choice.id, func() {
+			s.readerSettings.Next = choice.id
+			s.saveReaderSettings()
+		})
+	}
+	if s.readerSettings.Icons && idx >= 0 {
+		p.Fill(38, 161, 1024, 324, stagePanel)
+		p.Fill(38, 161, 6, 324, stageRed)
+		s.drawRibbon(p, st, idx, image.Rect(45, 170, 1055, 427), true)
+		r := &s.ribbon
+		lo, hi := r.path.rangeFor(idx, s.readerSettings.Next)
+		s.button(p, 62, 431, 154, 40, "Полный текст", false, hi > lo, func() { s.showFull(st.Groups[r.path.symbols[r.selected].group]) })
+		s.button(p, 875, 431, 66, 40, "‹", false, r.selected > lo, func() { s.moveRibbon(-1) })
+		s.button(p, 952, 431, 66, 40, "›", false, r.selected+1 < hi, func() { s.moveRibbon(1) })
+	} else {
+		s.drawTextReader(p, st, idx)
+	}
+	s.readerChoice(p, 449, 496, 88, 39, "Текст", !s.readerSettings.Icons, func() { s.readerSettings.Icons = false; s.saveReaderSettings() })
+	s.readerChoice(p, 539, 496, 110, 39, "Значки", s.readerSettings.Icons, func() { s.readerSettings.Icons = true; s.saveReaderSettings() })
+	s.readerControls(p, st, idx)
+	s.drawOverlayControls(p)
+}
+
+func (s *Stage) drawTextReader(p *winui.Canvas, st deskclient.State, idx int) {
+	hideNext := s.readerSettings.Next == "hide"
+	cardBottom := 350
+	if hideNext {
+		cardBottom = 485
+	}
+	p.Fill(38, 161, 1024, cardBottom-161, stagePanel)
+	p.Fill(38, 161, 6, cardBottom-161, stageRed)
+	label := "У МАШИНЫ"
+	if s.cursor.manual >= 0 {
+		label = "РУЧНОЕ ЛИСТАНИЕ"
+	}
+	p.Text(62, 178, 370, 23, 15, stageDisplay, 700, stageMuted, label)
+	if idx < 0 {
+		p.Text(62, 223, 962, 70, 37, stageFont, 650, stageIvory, "Стенограмма не загружена")
+	} else {
+		g := st.Groups[idx]
+		p.Text(802, 178, 240, 23, 17, stageMono, 600, stageIvory, fmt.Sprintf("ОТМЕТКА   %.0f м", g.Distance))
+		left := 62
+		if dir := stageTurn(g.Commands); dir != 0 {
+			origin := 83
+			if dir < 0 {
+				origin = 115
+			}
+			p.Line(origin, 276, origin, 250, 6, stageRed)
+			p.Line(origin, 250, origin+dir*27, 224, 6, stageRed)
+			p.Line(origin+dir*27, 224, origin+dir*27, 244, 6, stageRed)
+			p.Line(origin+dir*27, 224, origin+dir*8, 224, 6, stageRed)
+			left = 145
+		}
+		lines, size, truncated := stageCallLines(g.Commands, 1028-left, cardBottom-240, 47, 24)
+		for i, line := range lines {
+			p.Text(left, 204+i*(size+4), 1036-left, size+4, size, stageDisplay, 700, stageIvory, line)
+		}
+		gap := g.Distance - st.Attempt.Sample.Distance
+		where := fmt.Sprintf("До отметки %.0f м", gap)
+		if gap <= 0 {
+			where = fmt.Sprintf("Отметка пройдена на %.0f м", -gap)
+		}
+		p.Text(62, cardBottom-33, 620, 24, 16, stageFont, 400, stageMuted, where)
+		if truncated {
+			p.Text(848, cardBottom-33, 195, 24, 16, stageFont, 500, stageIvory, "Полный текст →")
+		}
+		p.Hot(45, 161, 1017, cardBottom-161)
+		s.hit(45, 161, 1017, cardBottom-161, func() { s.showFull(g) })
+	}
+	if !hideNext {
+		s.drawNextCalls(p, st.Groups, idx)
+	}
+}
+
+func (s *Stage) readerChoice(p *winui.Canvas, x, y, w, h int, title string, selected bool, activate func()) {
+	bg, fg := uint32(stagePanel), uint32(stageMuted)
+	if p.Hot(x, y, w, h) {
+		bg = 0x34362F
+	}
+	if selected {
+		fg = stageIvory
+	}
+	p.Fill(x, y, w, h, bg)
+	p.Text(x+11, y+(h-23)/2, w-15, 24, 16, stageFont, 600, fg, title)
+	if selected {
+		p.Fill(x, y+h-3, w, 3, stageRed)
+	}
+	s.hit(x, y, w, h, activate)
+}
+
+func (s *Stage) drawNextCalls(p *winui.Canvas, groups []roadbook.Group, idx int) {
+	dim := s.readerSettings.Next == "dim"
+	ink := uint32(stageIvory)
+	if dim {
+		ink = stageDimInk
+	}
+	p.Text(39, 356, 670, 24, 15, stageDisplay, 600, ink, "ДАЛЬШЕ ПО СТЕНОГРАММЕ")
+	for i := 0; i < 2; i++ {
+		if idx < 0 || idx+i+1 >= len(groups) {
+			continue
+		}
+		g := groups[idx+i+1]
+		x := 39 + 520*i
+		p.Fill(x, 384, 503, 1, stageLine)
+		p.Text(x, 389, 135, 22, 17, stageMono, 550, ink, fmt.Sprintf("%.0f м", g.Distance))
+		lines, size, truncated := stageCallLines(g.Commands, 490, 77, 22, 17)
+		for j, line := range lines {
+			p.Text(x, 412+j*(size+4), 503, size+4, size, stageFont, 550, ink, line)
+		}
+		if truncated {
+			p.Text(x+360, 389, 142, 21, 15, stageFont, 500, ink, "Полный текст →")
+		}
+		p.Hot(x, 384, 503, 106)
+		s.hit(x, 384, 503, 106, func() { s.showFull(g) })
+	}
+}
+
+func (s *Stage) readerControls(p *winui.Canvas, st deskclient.State, idx int) {
+	sample := st.Attempt.Sample
+	s.button(p, 38, 496, 103, 39, "← Назад", false, idx > 0, func() { s.step(-1) })
+	s.button(p, 149, 496, 126, 39, "Вперёд →", false, idx >= 0 && idx < len(st.Groups)-1, func() { s.step(1) })
+	scrolled := s.readerSettings.Icons && idx >= 0 && idx < len(s.ribbon.path.groups) && s.ribbon.selected != s.ribbon.path.groups[idx].focus
+	s.button(p, 283, 496, 133, 39, "К машине", false, s.cursor.manual >= 0 || scrolled, s.followCar)
+	p.Text(747, 505, 128, 24, 16, stageFont, 500, stageMuted, "Опережение")
+	s.button(p, 868, 496, 44, 39, "−", false, s.cursor.lead > 0, func() { s.cursor.lead -= 0.5 })
+	p.Text(922, 506, 75, 25, 18, stageMono, 500, stageIvory, strings.ReplaceAll(fmt.Sprintf("%.1f с", s.cursor.lead), ".", ","))
+	s.button(p, 1018, 496, 44, 39, "+", false, s.cursor.lead < 10, func() { s.cursor.lead += 0.5 })
+	p.Fill(38, 555, 1024, 1, stageLine)
+	metrics := []struct {
+		x            int
+		title, value string
+	}{{38, "СКОРОСТЬ", fmt.Sprintf("%.0f км/ч", sample.Speed*3.6)}, {278, "ДИСТАНЦИЯ", fmt.Sprintf("%.0f м", sample.Distance)}, {516, "ВРЕМЯ СУ", stageClock(sample.Time)}}
+	for _, m := range metrics {
+		p.Text(m.x, 578, 229, 24, 15, stageDisplay, 600, stageMuted, m.title)
+		p.Text(m.x, 608, 255, 52, 36, stageMono, 600, stageIvory, m.value)
+	}
+	if st.Attempt.Status == "running" && s.c.Seat == st.Pilot {
+		s.button(p, 865, 598, 197, 47, "Финиш попытки", true, s.online && !s.busy, s.finish)
+	} else {
+		s.button(p, 865, 598, 197, 47, "В комнату", false, true, func() { s.view = "room" })
+	}
+}
+
+// Wrap at word boundaries, splitting exceptionally long source tokens as needed.
+func stageWrap(value string, limit int) []string {
+	var lines []string
+	var line []rune
+	for _, word := range strings.Fields(value) {
+		runes := []rune(word)
+		if len(line) > 0 && len(line)+1+len(runes) > limit {
+			lines = append(lines, string(line))
+			line = nil
+		}
+		if len(line) > 0 {
+			line = append(line, ' ')
+		}
+		for len(runes) > limit {
+			lines = append(lines, string(runes[:limit]))
+			runes = runes[limit:]
+		}
+		line = append(line, runes...)
+	}
+	if len(line) > 0 {
+		lines = append(lines, string(line))
+	}
+	return lines
+}
+
+func stageCallLines(commands []string, width, height, largest, smallest int) ([]string, int, bool) {
+	for size := largest; ; size = max(smallest, size-2) {
+		rows := max(1, height/(size+4))
+		perLine := max(1, int(float64(width)/(float64(size)*0.63)))
+		var lines []string
+		for _, phrase := range commands {
+			lines = append(lines, stageWrap(phrase, perLine)...)
+			if len(lines) > rows {
+				break
+			}
+		}
+		if len(lines) <= rows {
+			return lines, size, false
+		}
+		if size == smallest {
+			lines = lines[:rows]
+			lines[rows-1] += " …"
+			return lines, size, true
+		}
+	}
+}
+
+func (s *Stage) showFull(group roadbook.Group) {
+	s.full = nil
+	for _, phrase := range group.Commands {
+		s.full = append(s.full, stageWrap(phrase, 37)...)
+	}
+	s.fullPage = 0
+	s.fullAt = fmt.Sprintf("Отметка %.0f м", group.Distance)
+}
+
+func (s *Stage) drawFull(p *winui.Canvas) {
+	p.Text(38, 91, 760, 50, 32, stageDisplay, 650, stageIvory, s.fullAt)
+	s.button(p, 850, 91, 212, 40, "К стенограмме", false, true, func() { s.full = nil })
+	for i := s.fullPage * 10; i < min(len(s.full), (s.fullPage+1)*10); i++ {
+		p.Text(38, 166+i%10*42, 1024, 40, 26, stageFont, 500, stageIvory, s.full[i])
+	}
+	pages := (len(s.full) + 9) / 10
+	p.Text(38, 631, 260, 32, 20, stageMono, 500, stageMuted, fmt.Sprintf("%d / %d", s.fullPage+1, pages))
+	s.button(p, 785, 622, 130, 44, "← Назад", false, s.fullPage > 0, func() { s.fullPage-- })
+	s.button(p, 927, 622, 135, 44, "Вперёд →", false, s.fullPage+1 < pages, func() { s.fullPage++ })
+}

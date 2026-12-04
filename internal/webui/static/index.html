@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>RallyCrew · Стенограмма</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+<header>
+  <div class="brand"><i aria-hidden="true"></i> RallyCrew</div>
+  <nav aria-label="Разделы комнаты">
+    <button id="liveTab" aria-pressed="true">Стенограмма</button>
+    <button id="historyTab" aria-pressed="false">Результаты</button>
+  </nav>
+  <span id="network" role="status">Подключение…</span>
+</header>
+<main>
+  <div id="notice" role="alert" hidden></div>
+  <section id="live">
+    <div class="heading"><div><div class="eyebrow"><span id="mode">Комната</span> / Спецучасток</div>
+      <h1 id="route">Стенограмма</h1><p id="direction"></p></div>
+      <button id="invite" disabled>Скопировать приглашение</button></div>
+    <div class="layout">
+      <article class="road">
+        <div class="readerOptions">
+          <div class="viewMode" role="group" aria-label="Вид стенограммы">
+            <button type="button" id="textMode" aria-pressed="true">Текст</button>
+            <button type="button" id="signMode" aria-pressed="false">Значки</button>
+          </div>
+          <label for="nextStyle">Следующие записи
+            <select id="nextStyle">
+              <option value="hidden">Скрыть</option>
+              <option value="muted" selected>Приглушить</option>
+              <option value="full">Как текущая</option>
+            </select>
+          </label>
+        </div>
+        <div class="meters">
+          <div><small>Дистанция</small><strong id="distance">—</strong> м</div>
+          <div><small>Скорость</small><strong id="speed">—</strong> км/ч</div>
+          <div><small>Время СУ</small><strong id="elapsed">—</strong></div>
+        </div>
+        <section class="call" id="textCall"><div class="callHead"><span id="follow">У машины</span><span id="at"></span></div>
+          <h2 id="current">Ожидаем стенограмму</h2><p id="gap"></p></section>
+        <ol class="next" aria-label="Следующие две связки">
+          <li><span></span><b></b></li><li><span></span><b></b></li>
+        </ol>
+        <div id="signHud" hidden>
+          <div id="signViewport" tabindex="0" role="region" aria-label="Лента знаков стенограммы">
+            <div id="signRail"></div>
+          </div>
+        </div>
+        <div class="readerButtons"><button id="prev" disabled>← Назад</button><button id="next" disabled>Вперёд →</button><button id="auto" disabled>К машине</button></div>
+        <label class="lead">Опережение <input type="range" min="0" max="10" value="0" step="0.5" id="lead"><output id="leadOut" for="lead">0 с</output></label>
+      </article>
+      <aside>
+        <section class="pane"><h2>Экипаж</h2><div id="crew"></div>
+          <form id="identity"><label for="name">Ваше имя</label><div class="fieldRow"><input id="name" maxlength="48" autocomplete="nickname" required><button id="identify">Занять место</button></div></form>
+          <button id="personal" hidden>Скопировать ссылку для своего EXE</button>
+          <button id="swap" disabled>Предложить смену ролей</button><p id="swapStatus" class="muted"></p>
+        </section>
+        <section class="pane"><h2>Попытка</h2><p id="attemptStatus">Ожидание комнаты</p>
+          <div class="actions"><button id="start" class="primary" disabled>Старт</button><button id="finish" disabled>Финиш</button><button id="restart" hidden>Рестарт демо</button><button id="abort" disabled>Прервать</button></div>
+        </section>
+        <details class="pane" id="bookBox"><summary>Импорт стенограммы ZTMZ</summary>
+          <form id="book"><label>Трасса<input id="track" required maxlength="100"></label><label>Направление<input id="way" required maxlength="80"></label>
+            <label>Файл .pacenote<input id="file" type="file" accept=".pacenote" required></label><button>Загрузить в комнату</button></form>
+        </details>
+      </aside>
+    </div>
+  </section>
+  <section id="history" hidden>
+    <div class="heading"><div><div class="eyebrow">История экипажа</div><h1>Результаты</h1></div><button id="refresh">Обновить</button></div>
+    <p id="historyInfo" role="status"></p>
+    <div id="compare" hidden class="pane"><h2>Скорость по дистанции</h2>
+      <div class="choices"><label>Первый заезд<select id="first"></select></label><label>Второй заезд<select id="second"></select></label></div>
+      <p id="chartLegend"></p><canvas id="chart" role="img" aria-label="График скорости двух попыток по дистанции"></canvas></div>
+    <div id="records"></div>
+  </section>
+</main>
+<dialog id="finishDialog"><form id="finishForm"><h2>Финиш попытки</h2><p id="rawResult"></p>
+  <label>Итог с экрана DR2 (секунды)<input id="result" type="number" step="0.001" min="0.001" placeholder="Например, 167.452"></label>
+  <p class="muted">Оставьте поле пустым, чтобы сохранить время телеметрии.</p>
+  <div class="actions"><button type="button" id="cancel">Отмена</button><button class="primary">Сохранить</button></div>
+</form></dialog>
+</body>
+</html>
