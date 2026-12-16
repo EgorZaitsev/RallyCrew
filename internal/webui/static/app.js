@@ -22,6 +22,11 @@ remember();
 const viewKey = "rallycrew.reader.mode", nextKey = "rallycrew.reader.next", countKey = "rallycrew.reader.count";
 const packKey = "rallycrew.reader.signPack", packSelect = $("signPack");
 const layoutKey = "rallycrew.reader.signLayout", layoutSelect = $("signLayout");
+const leadKey = "rallycrew.reader.lead";
+function showLead() {
+  const value = Number($("lead").value);
+  $("leadOut").textContent = (value > 0 ? "+" : "") + value.toLocaleString("ru-RU") + " с";
+}
 let readerMode = "text";
 try {
   const savedMode = localStorage.getItem(viewKey);
@@ -33,6 +38,9 @@ try {
   const pack = localStorage.getItem(packKey);
   if (Array.from(packSelect.options).some(option => option.value === pack)) packSelect.value = pack;
   if (localStorage.getItem(layoutKey) === "ribbon") layoutSelect.value = "ribbon";
+  const lead = Number(localStorage.getItem(leadKey));
+  if (Number.isFinite(lead)) $("lead").value = String(Math.round(lead * 2) / 2);
+  showLead();
 } catch { /* The controls still work when storage is disabled. */ }
 function applyReaderOptions() {
   const signsVisible = readerMode === "signs";
@@ -458,7 +466,8 @@ $("prev").onclick = () => step(-1);
 $("next").onclick = () => step(1);
 $("auto").onclick = () => { manual = null; render(); };
 $("lead").oninput = () => {
-  $("leadOut").textContent = $("lead").value.replace(".",",") + " с";
+  showLead();
+  try { localStorage.setItem(leadKey, $("lead").value); } catch {}
   render();
 };
 document.addEventListener("keydown", event => {

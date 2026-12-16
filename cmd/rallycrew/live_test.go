@@ -77,6 +77,14 @@ func TestUDPCaptureThroughRoomAndReplay(t *testing.T) {
 				}
 				time.Sleep(25 * time.Millisecond)
 			}
+			// While the driver opens the finish dialog, the results screen
+			// sends idle packets with the stage clock and distance cleared.
+			for i := 0; i < 4; i++ {
+				if _, err := c.Write(make([]byte, 264)); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(25 * time.Millisecond)
+			}
 			c.Close()
 		}
 		end := until(t, w, func(s room.Snapshot) bool {

@@ -16,13 +16,34 @@ import (
 )
 
 type stageReaderSettings struct {
-	Overlay *winui.OverlayBounds `json:"overlay,omitempty"`
-	Layout  string               `json:"layout,omitempty"`
-	Pack    string               `json:"pack,omitempty"`
-	Icons   bool                 `json:"icons"`
-	Mode    string               `json:"mode,omitempty"`
-	Next    string               `json:"next"`
-	Limit   int                  `json:"limit"`
+	Overlay          *winui.OverlayBounds `json:"overlay,omitempty"`
+	OverlayIconScale int                  `json:"overlayIconScale,omitempty"`
+	Layout           string               `json:"layout,omitempty"`
+	Pack             string               `json:"pack,omitempty"`
+	Icons            bool                 `json:"icons"`
+	Mode             string               `json:"mode,omitempty"`
+	Next             string               `json:"next"`
+	Limit            int                  `json:"limit"`
+	Lead             float64              `json:"lead,omitempty"`
+	HidePrevious     bool                 `json:"hidePrevious,omitempty"`
+}
+
+const (
+	minOverlayScale  = 50
+	maxOverlayScale  = 200
+	overlayScaleStep = 25
+)
+
+func (s stageReaderSettings) overlayScale() int {
+	if s.OverlayIconScale < minOverlayScale || s.OverlayIconScale > maxOverlayScale {
+		return 100
+	}
+	return s.OverlayIconScale
+}
+
+func (s *Stage) setOverlayScale(percent int) {
+	s.readerSettings.OverlayIconScale = max(minOverlayScale, min(maxOverlayScale, percent))
+	s.saveReaderSettings()
 }
 
 func (s stageReaderSettings) iconLayout() string {
@@ -72,6 +93,7 @@ func readStageSettings(path string) stageReaderSettings {
 	if settings.Limit < 0 || settings.Limit > 3 {
 		settings.Limit = 2
 	}
+	settings.Lead = clampLead(settings.Lead)
 	return settings
 }
 

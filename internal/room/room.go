@@ -55,6 +55,7 @@ type Room struct {
 	votes                   map[string]bool
 	attempt                 Attempt
 	run                     history.Run
+	resetSample             telemetry.Sample
 	lastAdvance             time.Time
 	lastCheckpoint          time.Time
 }
@@ -192,6 +193,7 @@ func (r *Room) begin(previous *history.Run) (string, error) {
 	}
 	r.run = run
 	r.attempt = Attempt{ID: id, Pilot: r.pilot, Status: "running"}
+	r.resetSample = telemetry.Sample{}
 	r.lastAdvance = time.Time{}
 	r.lastCheckpoint = r.now()
 	r.votes = map[string]bool{}
@@ -259,22 +261,38 @@ func (r *Room) frame(s telemetry.Sample) error {
 		s.Received = now
 	}
 	last := r.attempt.Sample
-	if !last.Received.IsZero() && !s.Received.After(last.Received) {
+	reset := r.resetSample
+	if !s.Received.After(last.Received) || !s.Received.After(reset.Received) {
 		return nil
 	}
-	// Restart requires both clocks to return near the start. Reversing the car,
-	// a pause, or a briefly disordered UDP sample must not start another run.
-	if s.Time <= 3 && s.Distance <= 50 && last.Time-s.Time > 1 && last.Distance-s.Distance > 10 {
+	r.seats[r.pilot].sender, r.seats[r.pilot].signal = now, now
+	// DR2 also clears both counters after a finish. Keep the driven attempt
+	// available to Finish until a new stage clock actually starts.
+	nearStart := s.Time <= 3 && s.Distance <= 50
+	afterReset := !reset.Received.IsZero() && s.Time <= s.Received.Sub(reset.Received).Seconds()+3
+	if (nearStart || afterReset) && last.Time-s.Time > 1 && last.Distance-s.Distance > 10 {
+		if s.Time == 0 {
+			r.resetSample = s
+			return nil
+		}
 		if _, err := r.restart(); err != nil {
 			return err
 		}
-		last = telemetry.Sample{}
+		if !reset.Received.IsZero() {
+			if err := r.recordSample(reset, now); err != nil {
+				return err
+			}
+		}
 	}
-	if s.Time < last.Time {
+	if s.Time < r.attempt.Sample.Time {
 		return nil
 	}
-	seat := r.seats[r.pilot]
-	seat.sender, seat.signal = now, now
+	r.resetSample = telemetry.Sample{}
+	return r.recordSample(s, now)
+}
+
+func (r *Room) recordSample(s telemetry.Sample, now time.Time) error {
+	last := r.attempt.Sample
 	if last.Received.IsZero() || s.Time > last.Time {
 		r.lastAdvance = now
 	}

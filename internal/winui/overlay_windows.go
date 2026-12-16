@@ -23,6 +23,7 @@ var (
 	overlayMonitorFromRect = user.NewProc("MonitorFromRect")
 	overlayMonitorInfo     = user.NewProc("GetMonitorInfoW")
 	overlayCursor          = user.NewProc("LoadCursorW")
+	overlayBitBlt          = gdi.NewProc("BitBlt")
 )
 
 // OverlayBounds is saved in physical virtual-desktop coordinates. X and Y
@@ -68,17 +69,15 @@ func overlayWorkArea(owner uintptr, saved OverlayBounds) (rect, error) {
 	return info.work, nil
 }
 
-const overlayMinWidth = 480
+const overlayMinWidth, overlayMinHeight = 160, 90
 
-func overlayPlacement(work rect, saved OverlayBounds, lw, lh int) OverlayBounds {
+func overlayPlacement(work rect, saved OverlayBounds, width, height int) OverlayBounds {
 	aw, ah := int(work.right-work.left), int(work.bottom-work.top)
-	maxW := max(1, min(aw, ah*lw/lh))
-	width := 640
 	if saved.valid() {
-		width = int(saved.Width)
+		width, height = int(saved.Width), int(saved.Height)
 	}
-	width = min(maxW, max(overlayMinWidth, width))
-	height := max(1, (width*lh+lw/2)/lw)
+	width = min(max(1, aw), max(overlayMinWidth, width))
+	height = min(max(1, ah), max(overlayMinHeight, height))
 	x, y := int(work.left)+(aw-width)/2, int(work.top)+12
 	if saved.valid() {
 		x, y = int(saved.X), int(saved.Y)
@@ -95,7 +94,6 @@ type Overlay struct {
 	hwnd          uintptr
 	main          *Window
 	canvas        *Canvas
-	width, height int
 	draw          func(*Canvas)
 	pinned        bool
 	interval      uintptr
@@ -107,6 +105,8 @@ func (w *Window) OpenOverlay(width, height int, draw func(*Canvas)) (*Overlay, e
 	return w.OpenOverlayAt(width, height, draw, OverlayBounds{}, nil)
 }
 
+// OpenOverlayAt takes initial client dimensions in physical pixels. The draw
+// callback receives a canvas matching the window's current client area.
 func (w *Window) OpenOverlayAt(width, height int, draw func(*Canvas), saved OverlayBounds, onPlacement func(OverlayBounds)) (*Overlay, error) {
 	if w.overlay.Open() {
 		return w.overlay, nil
@@ -126,7 +126,7 @@ func (w *Window) OpenOverlayAt(width, height int, draw func(*Canvas), saved Over
 	if hwnd == 0 {
 		return nil, fmt.Errorf("CreateWindowExW: %w", err)
 	}
-	o := &Overlay{hwnd: hwnd, main: w, width: width, height: height, draw: draw, interval: 150}
+	o := &Overlay{hwnd: hwnd, main: w, draw: draw, interval: 150}
 	w.overlay = o
 	windows.Store(hwnd, handler(o.handle))
 	// Recalculate the client rect after our handler takes over from DefWindowProc.
@@ -231,39 +231,6 @@ func overlayHit(b OverlayBounds, x, y int32) uintptr {
 	}
 }
 
-func overlaySized(edge uintptr, prior, proposed rect, lw, lh int) rect {
-	w, h := int(proposed.right-proposed.left), int(proposed.bottom-proposed.top)
-	dw, dh := w-int(prior.right-prior.left), h-int(prior.bottom-prior.top)
-	if dw < 0 {
-		dw = -dw
-	}
-	if dh < 0 {
-		dh = -dh
-	}
-	if edge == 3 || edge == 6 || edge != 1 && edge != 2 && dh*lw > dw*lh {
-		w = (h*lw + lh/2) / lh
-	}
-	w = max(overlayMinWidth, w)
-	h = max(1, (w*lh+lw/2)/lw)
-	x, y := prior.left, prior.top
-	switch edge {
-	case 1, 4, 7:
-		x = prior.right - int32(w)
-	case 3, 6:
-		x = prior.left + (prior.right-prior.left-int32(w))/2
-	}
-	switch edge {
-	case 3, 4, 5:
-		y = prior.bottom - int32(h)
-	case 1, 2:
-		y = prior.top + (prior.bottom-prior.top-int32(h))/2
-	}
-	return rect{x, y, x + int32(w), y + int32(h)}
-}
-
-// WM_SIZING passes the address of a native RECT, valid during this callback.
-func overlaySizing(lp uintptr) *rect { return *(**rect)(unsafe.Pointer(&lp)) }
-
 func (o *Overlay) handle(hwnd uintptr, message uint32, wp, lp uintptr) uintptr {
 	switch message {
 	case 0x83: // WM_NCCALCSIZE: keep all of the thick frame client-drawn.
@@ -293,15 +260,9 @@ func (o *Overlay) handle(hwnd uintptr, message uint32, wp, lp uintptr) uintptr {
 		cursor, _, _ := overlayCursor.Call(0, id)
 		setCursor.Call(cursor)
 		return 1
-	case 0x214: // WM_SIZING
-		if !o.pinned && lp != 0 {
-			b, ok := currentOverlayBounds(hwnd)
-			if ok {
-				p := overlaySizing(lp)
-				*p = overlaySized(wp, b.rect(), *p, o.width, o.height)
-				return 1
-			}
-		}
+	case 0x24: // WM_GETMINMAXINFO: Windows applies this during its native edge drag.
+		sizes := *(**trackSizes)(unsafe.Pointer(&lp))
+		sizes.minTrack = point{overlayMinWidth, overlayMinHeight}
 	case 0x232: // WM_EXITSIZEMOVE
 		o.rememberPlacement()
 	case 0x05: // WM_SIZE
@@ -335,19 +296,25 @@ func (o *Overlay) paint() {
 	if dc == 0 {
 		return
 	}
-	if o.canvas == nil {
-		var err error
-		o.canvas, err = sizedCanvas(dc, o.width, o.height)
+	var r rect
+	getClientRect.Call(o.hwnd, uintptr(unsafe.Pointer(&r)))
+	width, height := int(r.right), int(r.bottom)
+	if width <= 0 || height <= 0 {
+		return
+	}
+	if o.canvas == nil || o.canvas.width != width || o.canvas.height != height {
+		c, err := sizedCanvas(dc, width, height)
 		if err != nil {
 			postMessage.Call(o.hwnd, wmClose, 0, 0)
 			return
 		}
+		if o.canvas != nil {
+			o.canvas.close()
+		}
+		o.canvas = c
 	}
 	o.canvas.animated = false
 	o.draw(o.canvas)
 	updateFrameInterval(o.hwnd, &o.interval, o.canvas.animated)
-	var r rect
-	getClientRect.Call(o.hwnd, uintptr(unsafe.Pointer(&r)))
-	setStretchMode.Call(dc, 4)
-	stretchBlt.Call(dc, 0, 0, uintptr(r.right), uintptr(r.bottom), o.canvas.dc, 0, 0, uintptr(o.width), uintptr(o.height), 0x00cc0020)
+	overlayBitBlt.Call(dc, 0, 0, uintptr(width), uintptr(height), o.canvas.dc, 0, 0, 0x00cc0020)
 }

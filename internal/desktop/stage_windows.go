@@ -64,7 +64,8 @@ type Stage struct {
 
 func NewStage(ctx context.Context, w *winui.Window, c *deskclient.Client, leave func()) *Stage {
 	path := stageSettingsPath()
-	return &Stage{ctx: ctx, w: w, c: c, leave: leave, view: "room", cursor: stageCursor{manual: -1}, done: make(chan func(), 1), readerSettings: readStageSettings(path), settingsPath: path}
+	settings := readStageSettings(path)
+	return &Stage{ctx: ctx, w: w, c: c, leave: leave, view: "room", cursor: stageCursor{manual: -1, lead: settings.Lead}, done: make(chan func(), 1), readerSettings: settings, settingsPath: path}
 }
 
 func (s *Stage) notify(text string) { s.notice, s.until = text, time.Now().Add(5*time.Second) }
@@ -646,10 +647,9 @@ func (s *Stage) readerControls(p *winui.Canvas, st deskclient.State, idx int) {
 	s.button(p, 149, 496+s.dy, 126, 39, "Вперёд →", false, idx >= 0 && idx < len(st.Groups)-1, func() { s.step(1) })
 	scrolled := s.readerSettings.viewMode() == "icons" && idx >= 0 && idx < len(s.ribbon.path.groups) && s.ribbon.selected != s.ribbon.path.groups[idx].focus
 	s.button(p, 283, 496+s.dy, 133, 39, "К машине", false, s.cursor.manual >= 0 || scrolled, s.followCar)
-	p.Text(747+s.dx, 505+s.dy, 128, 24, 16, stageFont, 500, stageMuted, "Опережение")
-	s.button(p, 868+s.dx, 496+s.dy, 44, 39, "−", false, s.cursor.lead > 0, func() { s.cursor.lead -= 0.5 })
-	p.Text(922+s.dx, 506+s.dy, 75, 25, 18, stageMono, 500, stageIvory, strings.ReplaceAll(fmt.Sprintf("%.1f с", s.cursor.lead), ".", ","))
-	s.button(p, 1018+s.dx, 496+s.dy, 44, 39, "+", false, s.cursor.lead < 10, func() { s.cursor.lead += 0.5 })
+	s.button(p, 751+s.dx, 496+s.dy, 99, 39, "− Позже", false, s.cursor.lead > -10, func() { s.setLead(s.cursor.lead - 0.5) })
+	p.Text(860+s.dx, 505+s.dy, 82, 25, 18, stageMono, 500, stageIvory, strings.ReplaceAll(fmt.Sprintf("%+.1f с", s.cursor.lead), ".", ","))
+	s.button(p, 949+s.dx, 496+s.dy, 113, 39, "+ Раньше", false, s.cursor.lead < 10, func() { s.setLead(s.cursor.lead + 0.5) })
 	p.Fill(38, 555+s.dy, 1024+s.dx, 1, stageLine)
 	metrics := []struct {
 		x            int
@@ -664,6 +664,12 @@ func (s *Stage) readerControls(p *winui.Canvas, st deskclient.State, idx int) {
 	} else {
 		s.button(p, 865+s.dx, 598+s.dy, 197, 47, "В комнату", false, true, func() { s.view = "room" })
 	}
+}
+
+func (s *Stage) setLead(value float64) {
+	s.cursor.lead = clampLead(value)
+	s.readerSettings.Lead = s.cursor.lead
+	s.saveReaderSettings()
 }
 
 // Wrap at word boundaries, splitting exceptionally long source tokens as needed.

@@ -16,24 +16,28 @@ func TestOverlayPlacement(t *testing.T) {
 		saved, want OverlayBounds
 	}{
 		{"default on left monitor", OverlayBounds{}, OverlayBounds{-1120, 52, 640, 211}},
-		{"restored", OverlayBounds{-900, 200, 600, 198}, OverlayBounds{-900, 200, 600, 198}},
+		{"restored tall narrow", OverlayBounds{-900, 200, 180, 640}, OverlayBounds{-900, 200, 180, 640}},
 		{"disconnected monitor", OverlayBounds{2200, 1300, 700, 231}, OverlayBounds{-700, 709, 700, 231}},
-		{"minimum", OverlayBounds{-3000, -1000, 10, 4}, OverlayBounds{-1600, 40, 480, 158}},
-		{"oversized", OverlayBounds{10, 300, 2400, 792}, OverlayBounds{-1600, 300, 1600, 528}},
+		{"minimum", OverlayBounds{-3000, -1000, 10, 4}, OverlayBounds{-1600, 40, 160, 90}},
+		{"oversized width", OverlayBounds{10, 300, 2400, 792}, OverlayBounds{-1600, 148, 1600, 792}},
+		{"oversized height", OverlayBounds{-900, 80, 320, 1200}, OverlayBounds{-900, 40, 320, 900}},
 		{"corrupt", OverlayBounds{1 << 30, 0, 500, 300}, OverlayBounds{-1120, 52, 640, 211}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := overlayPlacement(work, tt.saved, 800, 264); got != tt.want {
+			if got := overlayPlacement(work, tt.saved, 640, 211); got != tt.want {
 				t.Fatalf("got %+v, want %+v", got, tt.want)
 			}
 		})
 	}
-	if got := overlayPlacement(rect{0, 0, 320, 100}, OverlayBounds{}, 800, 264); got.Width > 320 || got.Y+got.Height > 100 {
+	if got := overlayPlacement(rect{0, 0, 128, 75}, OverlayBounds{}, 640, 211); got.Width != 128 || got.Height != 75 {
 		t.Fatalf("overlay outside small work area: %+v", got)
+	}
+	if got := overlayPlacement(work, OverlayBounds{}, 220, 360); got.Width != 220 || got.Height != 360 {
+		t.Fatalf("initial dimensions in pixels: %+v", got)
 	}
 }
 
-func TestOverlayHitZonesAndRatio(t *testing.T) {
+func TestOverlayHitZones(t *testing.T) {
 	b := OverlayBounds{-690, 50, 640, 211}
 	for _, tt := range []struct {
 		x, y int32
@@ -44,18 +48,6 @@ func TestOverlayHitZonesAndRatio(t *testing.T) {
 	} {
 		if got := overlayHit(b, b.X+tt.x, b.Y+tt.y); got != tt.hit {
 			t.Errorf("(%d,%d) = %d, want %d", tt.x, tt.y, got, tt.hit)
-		}
-	}
-	for edge := uintptr(1); edge <= 8; edge++ {
-		prior := b.rect()
-		rect := overlaySized(edge, prior, rect{prior.left + 30, prior.top + 30, prior.right - 20, prior.bottom - 20}, 800, 264)
-		w, h := rect.right-rect.left, rect.bottom-rect.top
-		if w < 480 || h != (w*264+400)/800 {
-			t.Errorf("edge %d returned %dx%d", edge, w, h)
-		}
-		if (edge == 1 || edge == 4 || edge == 7) && rect.right != prior.right || (edge == 2 || edge == 5 || edge == 8) && rect.left != prior.left ||
-			(edge == 3 || edge == 4 || edge == 5) && rect.bottom != prior.bottom || (edge == 6 || edge == 7 || edge == 8) && rect.top != prior.top {
-			t.Errorf("edge %d moved fixed anchor: %+v vs %+v", edge, rect, prior)
 		}
 	}
 }
@@ -72,7 +64,15 @@ func TestNativeOverlayDrag(t *testing.T) {
 	done := make(chan error, 1)
 	var last OverlayBounds
 	err := Run(ctx, "RallyCrew overlay resize QA", nil, nil, nil, func(w *Window) {
-		o, err := w.OpenOverlayAt(800, 264, func(c *Canvas) { c.Fill(0, 0, 800, 264, 0x263344) }, OverlayBounds{}, func(b OverlayBounds) { saved <- b })
+		o, err := w.OpenOverlayAt(640, 211, func(c *Canvas) {
+			width, height := c.Size()
+			var rc rect
+			getClientRect.Call(w.overlay.hwnd, uintptr(unsafe.Pointer(&rc)))
+			if int(rc.right) != width || int(rc.bottom) != height {
+				t.Errorf("canvas %dx%d vs client %dx%d", width, height, rc.right, rc.bottom)
+			}
+			c.Fill(0, 0, width, height, 0x263344)
+		}, OverlayBounds{}, func(b OverlayBounds) { saved <- b })
 		if err != nil {
 			done <- err
 			cancel()
@@ -80,7 +80,7 @@ func TestNativeOverlayDrag(t *testing.T) {
 		}
 		hwnd := o.hwnd
 		go func() {
-			err := exerciseOverlayDrag(hwnd, saved, &last)
+			err := exerciseOverlayDrag(t, hwnd, saved, &last)
 			done <- err
 			cancel()
 		}()
@@ -100,7 +100,7 @@ func TestNativeOverlayDrag(t *testing.T) {
 	reopen, stop := context.WithTimeout(context.Background(), 2*time.Second)
 	defer stop()
 	err = Run(reopen, "RallyCrew restore QA", nil, nil, nil, func(w *Window) {
-		o, err := w.OpenOverlayAt(800, 264, func(c *Canvas) {}, last, nil)
+		o, err := w.OpenOverlayAt(640, 211, func(c *Canvas) {}, last, nil)
 		if err != nil {
 			t.Error(err)
 		} else if got, _ := currentOverlayBounds(o.hwnd); got != last {
@@ -113,7 +113,7 @@ func TestNativeOverlayDrag(t *testing.T) {
 	}
 }
 
-func exerciseOverlayDrag(hwnd uintptr, saved <-chan OverlayBounds, last *OverlayBounds) error {
+func exerciseOverlayDrag(t *testing.T, hwnd uintptr, saved <-chan OverlayBounds, last *OverlayBounds) error {
 	getPos, setPos := user.NewProc("GetCursorPos"), user.NewProc("SetCursorPos")
 	underPointer, mouse := user.NewProc("WindowFromPoint"), user.NewProc("mouse_event")
 	var original point
@@ -123,7 +123,7 @@ func exerciseOverlayDrag(hwnd uintptr, saved <-chan OverlayBounds, last *Overlay
 	defer setPos.Call(uintptr(original.x), uintptr(original.y))
 	time.Sleep(150 * time.Millisecond)
 	b, ok := currentOverlayBounds(hwnd)
-	if !ok || b.Width != 640 {
+	if !ok || b.Width != 640 || b.Height != 211 {
 		return fmt.Errorf("default bounds: %+v", b)
 	}
 	var client rect
@@ -131,12 +131,32 @@ func exerciseOverlayDrag(hwnd uintptr, saved <-chan OverlayBounds, last *Overlay
 	if client.right != b.Width || client.bottom != b.Height {
 		return fmt.Errorf("client area %+v vs window %+v", client, b)
 	}
-	for _, resize := range []bool{true, false} {
+	for _, step := range []struct {
+		hit, cursor uintptr
+		dx, dy      int32
+	}{
+		{11, 32644, -80, 18}, // right edge, ignore vertical mouse movement
+		{15, 32645, 24, 52},  // bottom edge, ignore horizontal mouse movement
+		{17, 32642, -21, 16}, // corner
+		{2, 32646, 24, 32},   // move from the interior
+	} {
 		x, y := b.X+b.Width/2, b.Y+b.Height/2
-		dx, dy := int32(24), int32(32)
-		if resize {
+		dx, dy := step.dx, step.dy
+		want := b
+		switch step.hit {
+		case 11:
+			x = b.X + b.Width - 3
+			want.Width += dx
+		case 15:
+			y = b.Y + b.Height - 3
+			want.Height += dy
+		case 17:
 			x, y = b.X+b.Width-3, b.Y+b.Height-3
-			dx, dy = -80, -26
+			want.Width += dx
+			want.Height += dy
+		case 2:
+			want.X += dx
+			want.Y += dy
 		}
 		setPos.Call(uintptr(x), uintptr(y))
 		time.Sleep(80 * time.Millisecond)
@@ -145,12 +165,8 @@ func exerciseOverlayDrag(hwnd uintptr, saved <-chan OverlayBounds, last *Overlay
 			return fmt.Errorf("test point %d,%d is obscured", x, y)
 		}
 		lp := uintptr(uint32(uint16(x)) | uint32(uint16(y))<<16)
-		wantHit := uintptr(2)
-		if resize {
-			wantHit = 17
-		}
-		if hit, _, _ := sendMessage.Call(hwnd, 0x84, 0, lp); hit != wantHit {
-			return fmt.Errorf("hit %d, want %d", hit, wantHit)
+		if hit, _, _ := sendMessage.Call(hwnd, 0x84, 0, lp); hit != step.hit {
+			return fmt.Errorf("hit %d, want %d", hit, step.hit)
 		}
 		var ci struct {
 			size, flags uint32
@@ -158,13 +174,9 @@ func exerciseOverlayDrag(hwnd uintptr, saved <-chan OverlayBounds, last *Overlay
 			position    point
 		}
 		ci.size = uint32(unsafe.Sizeof(ci))
-		cursorID := uintptr(32646) // IDC_SIZEALL
-		if resize {
-			cursorID = 32642 // IDC_SIZENWSE
-		}
-		wantCursor, _, _ := overlayCursor.Call(0, cursorID)
+		wantCursor, _, _ := overlayCursor.Call(0, step.cursor)
 		if ok, _, _ := user.NewProc("GetCursorInfo").Call(uintptr(unsafe.Pointer(&ci))); ok == 0 || ci.cursor != wantCursor {
-			return fmt.Errorf("resize=%t, cursor %#x, want %#x", resize, ci.cursor, wantCursor)
+			return fmt.Errorf("hit=%d, cursor %#x, want %#x", step.hit, ci.cursor, wantCursor)
 		}
 		mouse.Call(2, 0, 0, 0, 0) // LEFTDOWN
 		time.Sleep(60 * time.Millisecond)
@@ -184,15 +196,12 @@ func exerciseOverlayDrag(hwnd uintptr, saved <-chan OverlayBounds, last *Overlay
 		case got = <-saved:
 		case <-time.After(1500 * time.Millisecond):
 			observed, _ := currentOverlayBounds(hwnd)
-			return fmt.Errorf("no completed move/resize (resize=%t): old=%+v observed=%+v", resize, b, observed)
+			return fmt.Errorf("no completed move/resize (hit=%d): old=%+v observed=%+v", step.hit, b, observed)
 		}
-		if resize {
-			if got.X != b.X || got.Y != b.Y || got.Width >= b.Width-50 || got.Height != (got.Width*264+400)/800 {
-				return fmt.Errorf("drag resize: %+v -> %+v", b, got)
-			}
-		} else if got.Width != b.Width || got.Height != b.Height || got.X-b.X != dx || got.Y-b.Y != dy {
-			return fmt.Errorf("drag move: %+v -> %+v", b, got)
+		if got != want {
+			return fmt.Errorf("hit %d: %+v -> %+v, want %+v", step.hit, b, got, want)
 		}
+		t.Logf("hit %d: %dx%d -> %dx%d", step.hit, b.Width, b.Height, got.Width, got.Height)
 		b = got
 	}
 	*last = b

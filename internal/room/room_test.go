@@ -126,6 +126,43 @@ func TestFramesCarryRestartWithinBatch(t *testing.T) {
 	}
 }
 
+func TestFinishAfterGameClearsStageCounters(t *testing.T) {
+	db, err := history.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	r := New(db)
+	if err := r.Presence("a", "", true); err != nil {
+		t.Fatal(err)
+	}
+	id, err := r.Start("a", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	end := telemetry.Sample{Time: 326.804, Distance: 7144.43, Received: time.Now()}
+	if err := r.Frame("a", id, end); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 3; i++ {
+		menu := telemetry.Sample{Received: end.Received.Add(time.Duration(i) * time.Second)}
+		if err := r.Frame("a", r.Snapshot().Attempt.ID, menu); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.Finish("a", r.Snapshot().Attempt.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.List()
+	if err != nil || len(rows) != 1 || rows[0].ID != id || rows[0].Status != "finished" || rows[0].RawTime != end.Time {
+		t.Fatal(rows, err)
+	}
+	saved, err := db.Get(id)
+	if err != nil || saved.Time != end.Time || len(saved.Points) != 1 || saved.Points[0].Distance != end.Distance {
+		t.Fatal(saved, err)
+	}
+}
+
 func TestTwoDrivers(t *testing.T) {
 	db, err := history.Open(":memory:")
 	if err != nil {
@@ -155,6 +192,12 @@ func TestTwoDrivers(t *testing.T) {
 	sample.Received = tm.Add(time.Second)
 	sample.Time = 0
 	sample.Distance = 0
+	must(r.Frame("a", id, sample))
+	if r.Snapshot().Attempt.ID != id {
+		t.Fatal("restart before the new stage clock started")
+	}
+	sample.Received = sample.Received.Add(time.Millisecond)
+	sample.Time = 0.1
 	must(r.Frame("a", id, sample))
 	next := r.Snapshot().Attempt.ID
 	if next == id {

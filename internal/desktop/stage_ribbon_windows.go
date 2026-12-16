@@ -377,7 +377,33 @@ func stageVisibleDetails(details []stageRibbonDetail) ([]stageRibbonDetail, int)
 	return kept, len(details) - len(kept)
 }
 
-func (s *Stage) drawRibbonItem(p *winui.Canvas, item stageRibbonItem, cx, cy, edge int, dim bool) {
+type stageSignScale float64
+
+func (s stageSignScale) px(n int) int {
+	return max(1, int(math.Round(float64(n)*float64(s))))
+}
+
+func stageRibbonSizing(b image.Rectangle, overlayPercent int) (float64, stageSignScale) {
+	if overlayPercent > 0 {
+		scale := stageSignScale(float64(overlayPercent) / 100)
+		return 69 * float64(scale), scale
+	}
+	return min(131.0, min(float64(b.Dy())*0.58, float64(b.Dx())/8.9)), 1
+}
+
+func (s stageSignScale) badge(value string, meters bool, edge int) stageBadge {
+	// Compute the type and padding in 100% coordinates, then scale them
+	// together, including the minimum font size used for small qualifiers.
+	b := stageBadgeFor(value, meters, int(math.Round(float64(edge)/float64(s))))
+	b.width, b.height = s.px(b.width), s.px(b.height)
+	b.digitWidth, b.digitSize = s.px(b.digitWidth), s.px(b.digitSize)
+	if b.unitWidth > 0 {
+		b.unitWidth, b.unitSize = s.px(b.unitWidth), s.px(b.unitSize)
+	}
+	return b
+}
+
+func (s *Stage) drawRibbonItem(p *winui.Canvas, item stageRibbonItem, cx, cy, edge int, dim bool, scale stageSignScale) {
 	h := edge * 125 / 100
 	top := cy - h/2
 	skin := stageCommandSkins[0]
@@ -386,7 +412,7 @@ func (s *Stage) drawRibbonItem(p *winui.Canvas, item stageRibbonItem, cx, cy, ed
 	}
 	p.Image(cx-edge/2, top, edge, h, skin)
 	if item.ID == "distance" && item.distance != "" && len(item.details) == 0 {
-		badge := stageBadgeFor(item.distance, true, edge)
+		badge := scale.badge(item.distance, true, edge)
 		badge.draw(p, cx, cy-badge.height/2, item.distance, dim)
 		return
 	}
@@ -396,9 +422,9 @@ func (s *Stage) drawRibbonItem(p *winui.Canvas, item stageRibbonItem, cx, cy, ed
 		mainY = top + edge*20/100
 	}
 	if item.distance != "" {
-		badge := stageBadgeFor(item.distance, true, edge*85/100)
-		badge.draw(p, cx, top+4, item.distance, dim)
-		mainY = max(mainY, top+badge.height+7)
+		badge := scale.badge(item.distance, true, edge*85/100)
+		badge.draw(p, cx, top+scale.px(4), item.distance, dim)
+		mainY = max(mainY, top+badge.height+scale.px(7))
 	}
 	icon := s.sprite(item.ID)
 	bmp := icon.color
@@ -409,7 +435,7 @@ func (s *Stage) drawRibbonItem(p *winui.Canvas, item stageRibbonItem, cx, cy, ed
 		p.Image(cx-mainEdge/2, mainY, mainEdge, mainEdge, bmp)
 	}
 	if item.Value != "" {
-		badge := stageBadgeFor(item.Value, item.ID == "continues", mainEdge)
+		badge := scale.badge(item.Value, item.ID == "continues", mainEdge)
 		badge.draw(p, cx, mainY+mainEdge-badge.height/2, item.Value, dim)
 	}
 	details, extra := stageVisibleDetails(item.details)
@@ -420,11 +446,11 @@ func (s *Stage) drawRibbonItem(p *winui.Canvas, item stageRibbonItem, cx, cy, ed
 	if extra > 0 {
 		n++
 	}
-	sz := max(16, mainEdge*36/100)
-	gap := max(2, edge/45)
-	sz = min(sz, (edge-14-gap*(n-1))/n)
+	sz := max(scale.px(16), mainEdge*36/100)
+	gap := max(scale.px(2), edge/45)
+	sz = max(1, min(sz, (edge-scale.px(14)-gap*(n-1))/n))
 	start := cx - (n*sz+(n-1)*gap)/2
-	y := top + h - sz - max(7, edge/16)
+	y := top + h - sz - max(scale.px(7), edge/16)
 	for i, d := range details {
 		x := start + i*(sz+gap)
 		img := s.sprite(d.ID).mini
@@ -439,30 +465,30 @@ func (s *Stage) drawRibbonItem(p *winui.Canvas, item stageRibbonItem, cx, cy, ed
 			if d.ID == "continues" {
 				label += " м"
 			}
-			p.Text(x+sz/2, y+sz-9, sz/2+9, 15, 12, stageMono, 650, stageIvory, label)
+			p.Text(x+sz/2, y+sz-scale.px(9), sz/2+scale.px(9), scale.px(15), scale.px(12), stageMono, 650, stageIvory, label)
 		}
 	}
 	if extra > 0 {
-		p.Text(start+(n-1)*(sz+gap), y+(sz-19)/2, sz+4, 21, 15, stageMono, 600, stageMuted, fmt.Sprintf("+%d", extra))
+		p.Text(start+(n-1)*(sz+gap), y+(sz-scale.px(19))/2, sz+scale.px(4), scale.px(21), scale.px(15), stageMono, 600, stageMuted, fmt.Sprintf("+%d", extra))
 	}
 }
 
-func (s *Stage) drawStripItem(p *winui.Canvas, item stageRibbonItem, x, cy, edge int, base float64, dim bool) {
+func (s *Stage) drawStripItem(p *winui.Canvas, item stageRibbonItem, x, cy, edge int, base float64, dim bool, scale stageSignScale) {
 	if item.ID == "distance" && item.distance != "" {
-		badge := stageBadgeFor(item.distance, true, edge)
+		badge := scale.badge(item.distance, true, edge)
 		badge.draw(p, x, cy-badge.height/2, item.distance, dim)
 	} else {
-		s.drawStripSign(p, item.stageRibbonDetail, x, cy, edge, false, dim)
+		s.drawStripSign(p, item.stageRibbonDetail, x, cy, edge, false, dim, scale)
 	}
 	step := item.stripStep() * base
 	size := max(1, int(step*0.88))
 	for i, detail := range item.details {
 		dx := int(math.Round(0.65*base + (float64(i)+0.5)*step))
-		s.drawStripSign(p, detail, x+dx, cy, size, true, dim)
+		s.drawStripSign(p, detail, x+dx, cy, size, true, dim, scale)
 	}
 }
 
-func (s *Stage) drawStripSign(p *winui.Canvas, d stageRibbonDetail, x, cy, size int, small, dim bool) {
+func (s *Stage) drawStripSign(p *winui.Canvas, d stageRibbonDetail, x, cy, size int, small, dim bool, scale stageSignScale) {
 	icon := s.sprite(d.ID)
 	bmp := icon.color
 	if dim {
@@ -478,23 +504,22 @@ func (s *Stage) drawStripSign(p *winui.Canvas, d stageRibbonDetail, x, cy, size 
 		p.Image(x-size/2, cy-size/2, size, size, bmp)
 	}
 	if d.distance != "" {
-		badge := stageBadgeFor(d.distance, true, size)
-		top := cy - size/2 - badge.height - 4
+		badge := scale.badge(d.distance, true, size)
+		top := cy - size/2 - badge.height - scale.px(4)
 		if d.ID == "distance" {
 			top = cy - badge.height/2
 		}
 		badge.draw(p, x, top, d.distance, dim)
 	}
 	if d.Value != "" && d.ID != "distance" {
-		badge := stageBadgeFor(d.Value, d.ID == "continues", size)
-		badge.draw(p, x, cy+size/2+2, d.Value, dim)
+		badge := scale.badge(d.Value, d.ID == "continues", size)
+		badge.draw(p, x, cy+size/2+scale.px(2), d.Value, dim)
 	}
 }
 
-// Both Win32 surfaces draw the same cached track on one UI thread. Only the
-// main window registers clicks; a pinned overlay remains click-through.
+// The main window keeps its scrolling track centred on the selected sign.
 func (s *Stage) drawRibbon(p *winui.Canvas, st deskclient.State, idx int, b image.Rectangle, interactive bool) {
-	if idx < 0 || idx >= len(st.Groups) {
+	if b.Empty() || idx < 0 || idx >= len(st.Groups) {
 		return
 	}
 	now := time.Now()
@@ -509,8 +534,8 @@ func (s *Stage) drawRibbon(p *winui.Canvas, st deskclient.State, idx int, b imag
 	if moving {
 		p.Animate()
 	}
-	base := min(131.0, min(float64(b.Dy())*0.58, float64(b.Dx())/8.9))
-	cx, cy := (b.Min.X+b.Max.X)/2, (b.Min.Y+b.Max.Y)/2+7
+	base, scale := stageRibbonSizing(b, 0)
+	cx, cy := (b.Min.X+b.Max.X)/2, (b.Min.Y+b.Max.Y)/2+scale.px(7)
 	lo, hi := r.lo, r.hi
 	// Keep the outgoing mark only during the transition; hidden mode has
 	// no selectable signs outside the current record.
@@ -534,9 +559,9 @@ func (s *Stage) drawRibbon(p *winui.Canvas, st deskclient.State, idx int, b imag
 			}
 			dim := item.group < idx || item.group > idx && s.readerSettings.Next == "dim"
 			if layout == "strip" {
-				s.drawStripItem(p, item, x, cy, edge, base, dim)
+				s.drawStripItem(p, item, x, cy, edge, base, dim, scale)
 			} else {
-				s.drawRibbonItem(p, item, x, cy, edge, dim)
+				s.drawRibbonItem(p, item, x, cy, edge, dim, scale)
 			}
 			if interactive && !(s.readerSettings.Next == "hide" && item.group != idx) {
 				hit := image.Rect(x-edge/2, cy-edge/2-25, right, cy+edge/2+12).Intersect(b)
@@ -549,7 +574,7 @@ func (s *Stage) drawRibbon(p *winui.Canvas, st deskclient.State, idx int, b imag
 		}
 		// The stationary marker makes the selected sign readable while the
 		// sequence itself eases to the left on each new telemetry mark.
-		y := min(b.Max.Y-8, cy+int(base*0.93)+10)
-		p.Fill(cx-18, y, 36, 3, stageRed)
+		y := min(b.Max.Y-scale.px(8), cy+int(base*0.93)+scale.px(10))
+		p.Fill(cx-scale.px(18), y, scale.px(36), scale.px(3), stageRed)
 	})
 }

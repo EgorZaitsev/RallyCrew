@@ -18,6 +18,10 @@ type stageCursor struct {
 	lead   float64
 }
 
+func clampLead(v float64) float64 {
+	return max(-10, min(10, math.Round(v*2)/2))
+}
+
 func (c stageCursor) index(groups []roadbook.Group, distance, speed float64) int {
 	if len(groups) == 0 {
 		return -1
